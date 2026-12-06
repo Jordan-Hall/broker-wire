@@ -1,0 +1,31 @@
+[package]
+name = "broker-wire-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/broker-wire-codec"
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+description = "Offline binary wire-protocol codecs for direct retail broker sessions"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+sha2 = "0.10"
+hmac = "0.12"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[features]
+live = []

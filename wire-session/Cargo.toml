@@ -1,0 +1,47 @@
+[package]
+name = "broker-wire-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/broker-wire-session"
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+description = "Blocking TCP broker session client built on broker-wire-codec"
+
+[dependencies]
+broker-wire-codec = { version = "0.1.0", path = "../wire-codec" }
+getrandom = { version = "0.2", optional = true }
+zeroize = { version = "1", optional = true }
+serde_json = { version = "1", optional = true }
+
+[features]
+# Nothing here connects to anything unless this is on, and the codec's own
+# tripwire has to be satisfied as well.
+live = ["broker-wire-codec/live", "dep:getrandom", "dep:serde_json", "dep:zeroize"]
+
+[[example]]
+name = "auth_probe"
+required-features = ["live"]
+
+[[example]]
+name = "market_probe"
+required-features = ["live"]
+
+[[example]]
+name = "demo_trade_probe"
+required-features = ["live"]
+
+[[example]]
+name = "reconnect_probe"
+required-features = ["live"]
+
+[[example]]
+name = "history_probe"
+required-features = ["live"]
+
+[[example]]
+name = "advanced_trade_probe"
+required-features = ["live"]

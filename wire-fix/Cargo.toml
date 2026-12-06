@@ -1,0 +1,14 @@
+[package]
+name = "broker-wire-fix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/broker-wire-fix"
+readme = "README.md"
+keywords = ["fix", "trading", "broker", "protocol", "finance"]
+categories.workspace = true
+description = "Zero-dependency FIX 4.4 / 5.0 SP2 / FIXT.1.1 protocol engine and framing library"
+
+[dependencies]

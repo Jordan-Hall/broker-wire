@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "wire-sdk",
+    "wire-codec",
+    "wire-session",
+    "wire-webterm",
+    "wire-fix",
+    "wire-openapi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/Jordan-Hall/broker-wire"
+keywords = ["trading", "broker", "protocol", "wire", "finance"]
+categories = ["encoding", "network-programming"]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
