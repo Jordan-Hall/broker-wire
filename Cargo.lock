@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "broker-wire"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "broker-wire-codec",
  "broker-wire-fix",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "broker-wire-codec"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "aes",
  "cbc",
@@ -89,15 +89,15 @@ dependencies = [
 
 [[package]]
 name = "broker-wire-fix"
-version = "0.2.0"
+version = "1.0.0"
 
 [[package]]
 name = "broker-wire-openapi"
-version = "0.2.0"
+version = "1.0.0"
 
 [[package]]
 name = "broker-wire-session"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "broker-wire-codec",
  "getrandom 0.2.17",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "broker-wire-webterm"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "aes",
  "cbc",

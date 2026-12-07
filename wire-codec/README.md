@@ -31,7 +31,7 @@ Source: <https://github.com/Jordan-Hall/broker-wire>
 
 ```toml
 [dependencies]
-broker-wire-codec = "0.1"
+broker-wire-codec = "1.0"
 ```
 
 ## What is inside

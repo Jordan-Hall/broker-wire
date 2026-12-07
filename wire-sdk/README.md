@@ -35,13 +35,13 @@ Source and issues: <https://github.com/Jordan-Hall/broker-wire>
 ```toml
 [dependencies]
 # Default: codec + fix + openapi (lightweight, pure Rust, no network I/O)
-broker-wire = "0.1"
+broker-wire = "1.0"
 
 # Everything, including the TCP session and WebSocket gateway clients
-broker-wire = { version = "0.1", features = ["full"] }
+broker-wire = { version = "1.0", features = ["full"] }
 
 # Real sockets for the direct TCP session
-broker-wire = { version = "0.1", features = ["session-live"] }
+broker-wire = { version = "1.0", features = ["session-live"] }
 ```
 
 ## Quick start

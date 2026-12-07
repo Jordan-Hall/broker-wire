@@ -31,7 +31,7 @@ Source: <https://github.com/Jordan-Hall/broker-wire>
 
 ```toml
 [dependencies]
-broker-wire-fix = "0.1"
+broker-wire-fix = "1.0"
 ```
 
 ## Quick start
