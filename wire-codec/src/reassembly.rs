@@ -2,29 +2,52 @@
 //!
 //! Fragments of one message share a sequence number; the message is complete on
 //! the frame carrying the FINAL flag. The single-buffer assumption (one pending
-//! message per sequence, command may not change mid-message) mirrors the
-//! observed consumer and is preserved deliberately.
+//! message per sequence, command may not change mid-message) is deliberate.
 
 use std::collections::HashMap;
 
 use crate::error::{ProtocolError, Result};
 use crate::frame::{FINAL, Frame};
 
+/// Default cap on one reassembled message payload: 64 MiB.
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+/// Default cap on simultaneously unfinished (fragmented) messages.
 pub const MAX_PENDING: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// A complete reassembled message.
 pub struct Message {
+    /// Command byte shared by all fragments.
     pub command: u8,
+    /// Sequence number shared by all fragments.
     pub sequence: u16,
+    /// Concatenated plaintext payload of all fragments.
     pub payload: Vec<u8>,
+    /// Number of frames that made up the message.
     pub fragments: usize,
 }
 
+/// Stateful reassembler that joins fragmented frames into messages.
+///
+/// Frames are keyed by sequence number; interleaved messages with different
+/// sequences are tracked independently.
+///
+/// `Debug` prints the limits and counts only, not buffered payloads.
 pub struct Reassembler {
     max_message: usize,
     max_pending: usize,
     pending: HashMap<u16, (u8, Vec<u8>, usize)>,
+}
+
+impl std::fmt::Debug for Reassembler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reassembler")
+            .field("max_message", &self.max_message)
+            .field("max_pending", &self.max_pending)
+            .field("pending_messages", &self.pending.len())
+            .field("buffered_len", &self.buffered_len())
+            .finish()
+    }
 }
 
 impl Default for Reassembler {
@@ -34,6 +57,8 @@ impl Default for Reassembler {
 }
 
 impl Reassembler {
+    /// Create a reassembler with the given per-message byte limit and limit on
+    /// concurrently pending messages.
     pub fn new(max_message: usize, max_pending: usize) -> Self {
         Reassembler {
             max_message,
@@ -44,6 +69,11 @@ impl Reassembler {
 
     /// Push a frame together with its already-deciphered payload. Returns the
     /// complete message when the FINAL frame arrives.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the message would exceed the size limit, the
+    /// command changes within a sequence, or too many messages are pending.
     pub fn push(&mut self, frame: &Frame, plain_payload: &[u8]) -> Result<Option<Message>> {
         if self.pending.is_empty() && frame.flags & FINAL != 0 {
             if plain_payload.len() > self.max_message {
@@ -62,6 +92,10 @@ impl Reassembler {
     }
 
     /// Zero-copy variant of [`Self::push`] that takes ownership of `plain_payload`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::push`].
     pub fn push_owned(&mut self, frame: &Frame, plain_payload: Vec<u8>) -> Result<Option<Message>> {
         if self.pending.is_empty() {
             if plain_payload.len() > self.max_message {
@@ -170,6 +204,12 @@ impl Reassembler {
             .sum()
     }
 
+    /// Check that no fragmented message is left unfinished.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the number of pending messages that never
+    /// received a FINAL frame.
     pub fn finish(&self) -> Result<()> {
         if !self.pending.is_empty() {
             return Err(ProtocolError::new(format!(

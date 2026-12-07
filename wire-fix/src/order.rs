@@ -7,9 +7,12 @@
 
 use crate::message::Message;
 
+/// Order side (tag 54).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    /// Buy (Side=1).
     Buy,
+    /// Sell (Side=2).
     Sell,
 }
 impl Side {
@@ -21,12 +24,17 @@ impl Side {
     }
 }
 
+/// Order type (tag 40).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrdType {
-    Market,    // 1
-    Limit,     // 2  -> needs price
-    Stop,      // 3  -> needs stop_px
-    StopLimit, // 4  -> needs price + stop_px
+    /// Market (OrdType=1).
+    Market,
+    /// Limit (OrdType=2); needs a price.
+    Limit,
+    /// Stop (OrdType=3); needs a stop price.
+    Stop,
+    /// Stop-limit (OrdType=4); needs a price and a stop price.
+    StopLimit,
 }
 impl OrdType {
     fn code(&self) -> &'static str {
@@ -39,12 +47,17 @@ impl OrdType {
     }
 }
 
+/// Time in force (tag 59).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tif {
-    Day, // 0
-    Gtc, // 1
-    Ioc, // 3
-    Fok, // 4
+    /// Day (TimeInForce=0).
+    Day,
+    /// Good till cancel (TimeInForce=1).
+    Gtc,
+    /// Immediate or cancel (TimeInForce=3).
+    Ioc,
+    /// Fill or kill (TimeInForce=4).
+    Fok,
 }
 impl Tif {
     fn code(&self) -> &'static str {
@@ -57,20 +70,52 @@ impl Tif {
     }
 }
 
+/// Parameters of a NewOrderSingle (35=D).
+///
+/// ```
+/// use broker_wire_fix::{NewOrder, OrdType, Side, Tif};
+///
+/// let order = NewOrder {
+///     cl_ord_id: "c1".into(),
+///     symbol: "EURUSD".into(),
+///     side: Side::Buy,
+///     qty: 0.01,
+///     ord_type: OrdType::Limit,
+///     price: Some(1.1),
+///     stop_px: None,
+///     tif: Tif::Gtc,
+/// };
+/// let message = order.to_message("20260101-00:00:00");
+/// assert_eq!(message.msg_type(), Some("D"));
+/// assert_eq!(message.get(44), Some("1.1"));
+/// assert_eq!(message.get(99), None);
+/// ```
 #[derive(Debug, Clone)]
 pub struct NewOrder {
+    /// ClOrdID (tag 11), the client's order ID.
     pub cl_ord_id: String,
+    /// Symbol (tag 55).
     pub symbol: String,
+    /// Side (tag 54).
     pub side: Side,
+    /// OrderQty (tag 38).
     pub qty: f64,
+    /// OrdType (tag 40).
     pub ord_type: OrdType,
-    pub price: Option<f64>,   // tag 44 (limit / stop-limit)
-    pub stop_px: Option<f64>, // tag 99 (stop / stop-limit)
+    /// Price (tag 44); written only for limit and stop-limit orders.
+    pub price: Option<f64>,
+    /// StopPx (tag 99); written only for stop and stop-limit orders.
+    pub stop_px: Option<f64>,
+    /// TimeInForce (tag 59).
     pub tif: Tif,
 }
 
 impl NewOrder {
-    /// Build a NewOrderSingle (35=D) body (header stamped by Session::encode).
+    /// Build a NewOrderSingle (35=D) body (header stamped by `Session::encode`).
+    ///
+    /// Quantity and prices are formatted with up to 8 decimals, trailing zeros
+    /// removed. A price or stop price that does not apply to the order type is
+    /// left out even if set.
     pub fn to_message(&self, transact_time: &str) -> Message {
         let mut m = Message::new();
         m.set(35, "D")
@@ -95,7 +140,8 @@ impl NewOrder {
     }
 }
 
-/// OrderCancelRequest (35=F).
+/// OrderCancelRequest (35=F): cancels the order `orig_cl_ord_id`, identified
+/// afresh as `cl_ord_id`.
 pub fn cancel(
     cl_ord_id: &str,
     orig_cl_ord_id: &str,
@@ -113,7 +159,9 @@ pub fn cancel(
     m
 }
 
-/// OrderCancelReplaceRequest (35=G) — modify price/qty/stop of a working order.
+/// OrderCancelReplaceRequest (35=G) — modify price/qty/stop of a working order
+/// `orig_cl_ord_id`, identified afresh as `cl_ord_id`. Price and stop price are
+/// written only when given.
 #[allow(clippy::too_many_arguments)]
 pub fn cancel_replace(
     cl_ord_id: &str,
@@ -145,22 +193,47 @@ pub fn cancel_replace(
 }
 
 /// Parsed ExecutionReport (35=8).
+///
+/// Missing text fields become empty strings and missing or unparsable numbers
+/// become `0.0`.
+///
+/// ```
+/// use broker_wire_fix::{ExecReport, Message};
+///
+/// let mut m = Message::new();
+/// m.set(35, "8").set(37, "O-1").set(11, "c1").set(150, "F").set(39, "2");
+/// let report = ExecReport::parse(&m).expect("an ExecutionReport");
+/// assert!(report.is_filled());
+/// assert!(!report.is_reject());
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecReport {
-    pub order_id: String,     // 37
-    pub cl_ord_id: String,    // 11
-    pub exec_type: String,    // 150
-    pub ord_status: String,   // 39
-    pub symbol: String,       // 55
-    pub last_qty: f64,        // 32
-    pub last_px: f64,         // 31
-    pub leaves_qty: f64,      // 151
-    pub cum_qty: f64,         // 14
-    pub avg_px: f64,          // 6
-    pub text: Option<String>, // 58
+    /// OrderID (tag 37), the broker's order ID.
+    pub order_id: String,
+    /// ClOrdID (tag 11).
+    pub cl_ord_id: String,
+    /// ExecType (tag 150).
+    pub exec_type: String,
+    /// OrdStatus (tag 39).
+    pub ord_status: String,
+    /// Symbol (tag 55).
+    pub symbol: String,
+    /// LastQty (tag 32), the quantity of this fill.
+    pub last_qty: f64,
+    /// LastPx (tag 31), the price of this fill.
+    pub last_px: f64,
+    /// LeavesQty (tag 151), the quantity still open.
+    pub leaves_qty: f64,
+    /// CumQty (tag 14), the total filled quantity.
+    pub cum_qty: f64,
+    /// AvgPx (tag 6), the average fill price.
+    pub avg_px: f64,
+    /// Text (tag 58), when present, often a rejection reason.
+    pub text: Option<String>,
 }
 
 impl ExecReport {
+    /// Parse an ExecutionReport. Returns `None` when `m` is not message type `8`.
     pub fn parse(m: &Message) -> Option<ExecReport> {
         if m.msg_type() != Some("8") {
             return None;
@@ -186,9 +259,11 @@ impl ExecReport {
     pub fn is_reject(&self) -> bool {
         self.ord_status == "8" || self.exec_type == "8"
     }
+    /// True when OrdStatus is `2` (filled).
     pub fn is_filled(&self) -> bool {
         self.ord_status == "2"
     }
+    /// True when OrdStatus is `1` (partially filled).
     pub fn is_partial(&self) -> bool {
         self.ord_status == "1"
     }

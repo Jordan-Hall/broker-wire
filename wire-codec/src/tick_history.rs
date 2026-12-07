@@ -13,30 +13,52 @@ use crate::{
 pub const MAX_TICKS: usize = 4_000_000;
 const MAX_EXPANSION: usize = 256 * 1024 * 1024;
 
+/// Cache identity fields of a tick container, read from its header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TickCache {
+    /// Day value from the container header (`u16` at offset 66), as sent.
     pub date: u16,
+    /// Time word from the header (`i32` at offset 87), as sent.
     pub time: i32,
+    /// Declared size in bytes of the container's data after the header,
+    /// excluding any hourly index.
     pub size: i32,
+    /// Container flags: `flags & 2` means one column group per hour, `flags & 4`
+    /// a single column group, and neither means bit-packed ticks.
     pub flags: u16,
+    /// Checksum word from the header (`u32` at offset 103), as sent.
     pub crc: u32,
 }
+/// One day's ticks, with any columns that did not fit the row table.
 #[derive(Debug, Clone)]
 pub struct TickContainer {
+    /// The container's cache identity fields.
     pub cache: TickCache,
+    /// The decoded ticks, in stream order.
     pub ticks: Vec<Row>,
+    /// Columns that were not projected onto `ticks`, or that carried bytes
+    /// beyond the row data.
     pub extensions: Vec<TickExtension>,
 }
+/// A column retained from a column group because it is not part of `ticks`.
 #[derive(Debug, Clone)]
 pub struct TickExtension {
+    /// Hour index (0..=23) of the group it came from; `None` for a container
+    /// with a single group.
     pub hour: Option<u8>,
+    /// The retained column.
     pub column: Descriptor,
 }
+/// A decoded tick-history response.
 #[derive(Debug, Clone)]
 pub struct TickHistory {
+    /// Symbol name, which every container header repeats.
     pub symbol: String,
+    /// True when the response status says more data is available.
     pub more: bool,
+    /// The counted containers, newest day first.
     pub containers: Vec<TickContainer>,
+    /// Up to two further containers that follow the counted ones.
     pub trailing: Vec<TickContainer>,
 }
 
@@ -46,7 +68,7 @@ struct Budget {
 }
 
 fn group(
-    reader: &mut ByteReader,
+    reader: &mut ByteReader<'_>,
     budget: &mut Budget,
     hour: Option<u8>,
     extensions: &mut Vec<TickExtension>,
@@ -64,7 +86,11 @@ fn group(
     Ok(group.rows)
 }
 
-fn container(reader: &mut ByteReader, symbol: &str, budget: &mut Budget) -> Result<TickContainer> {
+fn container(
+    reader: &mut ByteReader<'_>,
+    symbol: &str,
+    budget: &mut Budget,
+) -> Result<TickContainer> {
     let bytes = reader.take(115)?;
     let h = Record::new(bytes, 115)?;
     let header_size = u16::from_le_bytes(bytes[..2].try_into().unwrap());
@@ -169,6 +195,15 @@ fn container(reader: &mut ByteReader, symbol: &str, budget: &mut Budget) -> Resu
     })
 }
 
+/// Decode a tick-history response.
+///
+/// # Errors
+///
+/// Returns an error if the data is truncated or has trailing bytes, the status is
+/// not 0 or 14 or is not followed by the byte 14, a container's symbol or header size does not match, a count or
+/// size is negative or beyond the limits ([`MAX_TICKS`] ticks and 256 MiB
+/// inflated across the response), a container uses unsupported packing, or a
+/// container's decoded size or tick count differs from its header.
 pub fn decode_tick_history(bytes: &[u8]) -> Result<TickHistory> {
     let mut reader = ByteReader::new(bytes);
     let status = i32::from_le_bytes(reader.take(4)?.try_into().unwrap());
@@ -212,14 +247,30 @@ pub fn decode_tick_history(bytes: &[u8]) -> Result<TickHistory> {
 /// Volume stays in the protocol's integer units; no lot conversion is implied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoricalTick {
+    /// Timestamp in milliseconds, as carried by the time column.
     pub time_ms: i64,
+    /// Bid price, carried forward from the last tick that set it.
     pub bid: f64,
+    /// Ask price, carried forward from the last tick that set it.
     pub ask: f64,
+    /// Last-trade price, carried forward from the last tick that set it.
     pub last: f64,
+    /// Volume in protocol integer units, carried forward likewise.
     pub volume_units: u64,
+    /// The tick's flag word (the row's auxiliary column).
     pub flags: u64,
 }
 
+/// Turn decoded rows into full ticks, carrying prices and volume forward.
+///
+/// A bid, ask or last value that is zero is treated as unchanged unless the
+/// tick's flag bit for it is set (2 bid, 4 ask, 8 last, 16 volume); a missing
+/// value is also unchanged.
+///
+/// # Errors
+///
+/// Returns an error if a row lacks its flags or timestamp, a price is not
+/// finite, or the timestamp, flags or volume do not fit their output type.
 pub fn materialize_ticks<'a>(
     rows: impl IntoIterator<Item = &'a Row>,
 ) -> Result<Vec<HistoricalTick>> {

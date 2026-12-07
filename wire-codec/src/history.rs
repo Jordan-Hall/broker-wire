@@ -9,6 +9,7 @@
 //! the tick count in the container header governs how many rows exist.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::compression::{deflate, inflate_inner};
 use crate::error::{ProtocolError, Result};
@@ -24,13 +25,30 @@ fn wrap_i64(x: i128) -> i128 {
 /// Sequential byte reader with a tracked position.
 pub struct ByteReader<'a> {
     data: &'a [u8],
+    /// Offset of the next unread byte from the start of the data.
     pub position: usize,
 }
 
+impl fmt::Debug for ByteReader<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ByteReader")
+            .field("position", &self.position)
+            .field("len", &self.data.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> ByteReader<'a> {
+    /// A reader positioned at the start of `data`.
     pub fn new(data: &'a [u8]) -> Self {
         ByteReader { data, position: 0 }
     }
+    /// Take the next `size` bytes and advance past them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fewer than `size` bytes remain (or the position
+    /// would overflow); the position is left unchanged.
     pub fn take(&mut self, size: usize) -> Result<&'a [u8]> {
         let end = self
             .position
@@ -52,59 +70,108 @@ fn i32_at(b: &[u8], o: usize) -> i32 {
     i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
+/// One 36-byte column descriptor of a column group, with its decoded block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Descriptor {
+    /// First little-endian `u32` of the descriptor, carried verbatim.
     pub word0: u32,
+    /// Size in bytes of this column's compressed block.
     pub compressed_size: u32,
+    /// Inflated size declared by the descriptor; advisory, not enforced.
     pub inflate_size: u32,
+    /// Column id: 1 time (millisecond deltas), 2 bid, 4 ask, 8 last, 16 volume,
+    /// 64 auxiliary. Other ids are kept as opaque encoded bytes.
     pub column_id: i32,
+    /// Lowercase hex of the raw 36-byte descriptor.
     pub descriptor_hex: String,
+    /// Inflated column bytes; empty for an opaque column. For a projected column
+    /// it is kept only when the decoder retains it or bytes remain beyond the
+    /// row data.
     pub decoded: Vec<u8>,
     /// Unknown columns retain their original encoding until its grammar is known.
     pub encoded: Vec<u8>,
+    /// How the block was decoded: `"zlib"`, `"raw_deflate"` or `"opaque"`.
     pub compression: &'static str,
-    /// Whether this column was projected onto the row table. Duplicate and
-    /// unknown column ids are decoded but not projected, and — mirroring the
-    /// observed consumer — carry no `unused_tail`.
+    /// Whether this column was projected onto the row table. A duplicate column
+    /// id is decoded but not projected, and an unknown id is kept only as
+    /// encoded bytes; neither carries an `unused_tail`.
     pub projected: bool,
+    /// Inflated bytes beyond the eight bytes per tick used by the row table.
     pub unused_tail: Vec<u8>,
 }
 
+/// One tick projected from a column group. A field is `None` when the group has
+/// no column for it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Row {
+    /// Timestamp in milliseconds: the running sum of the time column's `i64`
+    /// deltas, wrapped to the `i64` range.
     pub time_ms: Option<i128>,
+    /// Bid price (column 2).
     pub bid: Option<f64>,
+    /// Ask price (column 4).
     pub ask: Option<f64>,
+    /// Last-trade price (column 8).
     pub last: Option<f64>,
+    /// Volume in the protocol's integer units, read as unsigned 64-bit
+    /// (column 16).
     pub volume: Option<i128>,
+    /// Auxiliary unsigned 64-bit word (column 64); in tick history it carries
+    /// the tick flags.
     pub auxiliary_64: Option<i128>,
 }
 
+/// A decoded column group: its rows and the per-column descriptors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnGroup {
+    /// Number of rows, taken from the container header.
     pub tick_count: usize,
+    /// One row per tick.
     pub rows: Vec<Row>,
+    /// The column descriptors, in stream order.
     pub descriptors: Vec<Descriptor>,
+    /// Sum of the descriptors' compressed sizes.
     pub compressed_bytes: u64,
+    /// Limit on the compressed sizes' sum, declared in the container header.
     pub compressed_limit: u32,
+    /// The raw 52-byte container header.
     pub raw_header: Vec<u8>,
 }
 
 /// Decode a column group at the reader's current position.
-pub fn read_column_group(reader: &mut ByteReader) -> Result<ColumnGroup> {
+///
+/// Uses the default limits of one million ticks and 16 MiB of inflated data.
+///
+/// # Errors
+///
+/// See [`read_column_group_limited`].
+pub fn read_column_group(reader: &mut ByteReader<'_>) -> Result<ColumnGroup> {
     read_column_group_limited(reader, MAX_TICKS, MAX_BYTES)
 }
 
+/// Decode a column group at the reader's current position, with explicit
+/// limits: `max_ticks` bounds the declared tick count and `max_bytes` bounds the
+/// total inflated size of all columns.
+///
+/// # Errors
+///
+/// Returns an error if the data is truncated, the tick count exceeds
+/// `max_ticks`, the descriptor count is outside `0..=4096`, the compressed sizes
+/// exceed the header's limit, a known column fails to inflate or exceeds
+/// `max_bytes`, or a projected column holds fewer than eight bytes per tick.
 pub fn read_column_group_limited(
-    reader: &mut ByteReader,
+    reader: &mut ByteReader<'_>,
     max_ticks: usize,
     max_bytes: usize,
 ) -> Result<ColumnGroup> {
     read_column_group_inner(reader, max_ticks, max_bytes, true).map(|(g, _)| g)
 }
 
+/// Like [`read_column_group_limited`], for tick history: projected columns are
+/// not retained in `decoded` unless bytes remain beyond the row data. Also
+/// returns the total number of bytes inflated.
 pub(crate) fn read_column_group_for_ticks(
-    reader: &mut ByteReader,
+    reader: &mut ByteReader<'_>,
     max_ticks: usize,
     max_bytes: usize,
 ) -> Result<(ColumnGroup, usize)> {
@@ -112,7 +179,7 @@ pub(crate) fn read_column_group_for_ticks(
 }
 
 fn read_column_group_inner(
-    reader: &mut ByteReader,
+    reader: &mut ByteReader<'_>,
     max_ticks: usize,
     max_bytes: usize,
     retain_projected_decoded: bool,
@@ -238,15 +305,26 @@ fn read_column_group_inner(
     ))
 }
 
-/// Column values for [`make_column_group`], typed per the column id.
+/// Column values for [`make_column_group`], each written as eight little-endian
+/// bytes per value.
 #[derive(Debug, Clone)]
 pub enum ColumnValues {
+    /// Doubles, as used by the bid, ask and last columns (ids 2, 4, 8).
     F64(Vec<f64>),
+    /// Signed integers, as used by the time column (id 1).
     I64(Vec<i64>),
+    /// Unsigned integers, as used by the volume and auxiliary columns (ids 16,
+    /// 64).
     U64(Vec<u64>),
 }
 
-/// Build a column group. Column ids 2/4/8 take doubles, 1 takes i64, others u64.
+/// Build a column group from `(column id, values)` pairs.
+///
+/// The column id is written as given and the bytes follow the
+/// [`ColumnValues`] variant; by convention ids 2/4/8 take doubles, 1 takes
+/// `i64` and the others `u64`. `count` is the tick count written to the header,
+/// `raw` selects raw DEFLATE instead of zlib framing, and `word0` is written to
+/// the first word of every descriptor.
 pub fn make_column_group(
     columns: &[(i32, ColumnValues)],
     count: u32,
@@ -286,17 +364,31 @@ pub fn make_column_group(
     out
 }
 
+/// A decoded trailing-hour segment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrailingHours {
+    /// The raw 115-byte segment header.
     pub header: Vec<u8>,
+    /// The hours present, each as an hour index (0..=23) and its column group.
     pub hours: Vec<(usize, ColumnGroup)>,
+    /// The 24 raw 16-byte hour index entries; empty for a non-hour header.
     pub indices: Vec<Vec<u8>>,
+    /// True when the header flags marked the segment as a non-hour header, so
+    /// no index or hour groups were read.
     pub skipped_nonhour_header: bool,
 }
 
-/// Decode a trailing-hour segment. When header flag bit 1 is unset, the segment
-/// is a non-hour header and no hour groups follow (observed consumer gate).
-pub fn read_trailing_hour_segment(reader: &mut ByteReader) -> Result<TrailingHours> {
+/// Decode a trailing-hour segment: a 115-byte header, then (when header flag bit
+/// 1 is set) 24 index entries of 16 bytes and one column group for each hour
+/// whose index entry has a nonzero count at byte offset 4. When flag bit 1 (the
+/// `u16` at header offset 93) is unset, the segment is a non-hour header and no
+/// hour groups follow.
+///
+/// # Errors
+///
+/// Returns an error if the data is truncated or an hour's column group fails to
+/// decode (see [`read_column_group`]).
+pub fn read_trailing_hour_segment(reader: &mut ByteReader<'_>) -> Result<TrailingHours> {
     let header = reader.take(115)?.to_vec();
     let flags = u16::from_le_bytes([header[93], header[94]]);
     if flags & 2 == 0 {
@@ -326,7 +418,13 @@ pub fn read_trailing_hour_segment(reader: &mut ByteReader) -> Result<TrailingHou
     })
 }
 
-/// Build a trailing-hour segment from per-hour column-group bytes.
+/// Build a trailing-hour segment from per-hour column-group bytes, keyed by hour
+/// index. The groups are written in ascending hour order after the header and
+/// the 24-entry index.
+///
+/// # Errors
+///
+/// Returns an error if any hour index is 24 or more.
 pub fn make_trailing_hour_segment(groups: &BTreeMap<u8, Vec<u8>>) -> Result<Vec<u8>> {
     if groups.keys().any(|&h| h >= 24) {
         return Err(ProtocolError::new("hour index outside 0..23"));

@@ -1,3 +1,5 @@
+//! Integration tests for [`broker_wire_codec::LoginProfile`] parsing and validation.
+
 use broker_wire_codec::LoginProfile;
 
 fn profile(server: &str, environment: &str) -> serde_json::Value {

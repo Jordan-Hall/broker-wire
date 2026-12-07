@@ -2,7 +2,8 @@
 
 use crate::error::{ProtocolError, Result};
 
-/// Quote subscription body: a `0x09` selector, an i32 count, then i32 symbol ids.
+/// Quote subscription body: a `0x09` selector, a little-endian i32 count, then
+/// little-endian i32 symbol ids in the order given.
 pub fn make_subscription_payload(symbol_ids: &[i32]) -> Vec<u8> {
     let mut out = vec![0x09u8];
     out.extend_from_slice(&(symbol_ids.len() as i32).to_le_bytes());
@@ -12,7 +13,8 @@ pub fn make_subscription_payload(symbol_ids: &[i32]) -> Vec<u8> {
     out
 }
 
-/// Depth subscription body: a u32 count, then u32 symbol ids.
+/// Depth subscription body: a little-endian u32 count, then little-endian u32
+/// symbol ids in the order given.
 pub fn make_depth_subscription_payload(symbol_ids: &[u32]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&(symbol_ids.len() as u32).to_le_bytes());
@@ -23,6 +25,12 @@ pub fn make_depth_subscription_payload(symbol_ids: &[u32]) -> Vec<u8> {
 }
 
 /// Encode a calendar date into the 16-bit token `((year-1970)<<9)|(month<<5)|day`.
+///
+/// # Errors
+///
+/// Returns an error if the year is outside 1970..=2097, the month outside
+/// 1..=12, the day outside 1..=31, or the combination is not a real calendar
+/// date (leap years are honoured).
 pub fn date_token(year: i32, month: i32, day: i32) -> Result<u16> {
     if !(1970..=2097).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return Err(ProtocolError::new("date outside representable fields"));
@@ -52,7 +60,12 @@ fn is_valid_calendar_date(year: i32, month: i32, day: i32) -> bool {
 
 /// Dated bar-history request (command 102 subtype 9): a `0x09` selector, the
 /// symbol as 64 bytes of null-padded UTF-16LE, then `<H H>` of the first
-/// parameter (548) and the date token.
+/// parameter (548) and the date token. The body is always 69 bytes.
+///
+/// # Errors
+///
+/// Returns an error if the symbol's UTF-16 encoding exceeds 64 bytes or the
+/// date is rejected by [`date_token`].
 pub fn bar_month_request(symbol: &str, year: i32, month: i32, day: i32) -> Result<Vec<u8>> {
     let field: Vec<u8> = symbol
         .encode_utf16()

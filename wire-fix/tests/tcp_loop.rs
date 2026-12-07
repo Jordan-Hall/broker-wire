@@ -1,6 +1,6 @@
-// Real-socket FIX round-trip on localhost: a minimal FIX acceptor (simulator)
-// and the client connect over 127.0.0.1 TCP. Proves the TCP framer + session +
-// order layers work over a real stream. NOT a broker; NO real trades.
+//! Real-socket FIX round-trip on localhost: a minimal FIX acceptor (simulator)
+//! and the client connect over 127.0.0.1 TCP. Proves the TCP framer + session +
+//! order layers work over a real stream. NOT a broker; NO real trades.
 use broker_wire_fix::order::ExecReport;
 use broker_wire_fix::{FixVersion, Message, NewOrder, OrdType, Session, Side, TcpFixConn, Tif};
 use std::net::TcpListener;

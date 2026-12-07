@@ -15,9 +15,21 @@ use flate2::write::{DeflateEncoder, ZlibEncoder};
 use flate2::{Compression, Decompress, FlushDecompress, Status};
 use std::io::Write;
 
+/// Default upper bound on a message payload, in bytes (64 MiB).
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
 /// Decompress an LZO1X stream whose declared output length is `expected_size`.
+///
+/// `max_output` caps `expected_size` and any length extension, so a hostile
+/// stream cannot demand more memory than the caller allows.
+///
+/// # Errors
+///
+/// Returns an error if `expected_size` exceeds `max_output`, the stream does not
+/// end with the `11 00 00` marker, an instruction is truncated or invalid (a
+/// literal or match overrunning the input or the declared output, a bad match
+/// distance, an excessive length extension), or the output length at the end
+/// marker is not exactly `expected_size`.
 pub fn lzo1x_decompress(data: &[u8], expected_size: usize, max_output: usize) -> Result<Vec<u8>> {
     if expected_size > max_output {
         return Err(ProtocolError::new("invalid decompressed size"));
@@ -163,6 +175,8 @@ pub fn lzo1x_decompress(data: &[u8], expected_size: usize, max_output: usize) ->
 
 /// LZO1X literal-only encoding (a store, no matches). Always decodes back to
 /// `data` via [`lzo1x_decompress`].
+///
+/// Empty input yields just the three-byte end marker.
 pub fn lzo1x_store(data: &[u8]) -> Vec<u8> {
     let size = data.len();
     if size == 0 {
@@ -185,6 +199,12 @@ pub fn lzo1x_store(data: &[u8]) -> Vec<u8> {
 }
 
 /// Parse the `<i i>` size envelope and LZO1X-decompress the remainder.
+///
+/// # Errors
+///
+/// Returns an error if the payload is shorter than 8 bytes, a size is negative,
+/// the compressed size does not equal the remaining length, or decompression
+/// fails or exceeds `max_output` (see [`lzo1x_decompress`]).
 pub fn decompress_payload(payload: &[u8], max_output: usize) -> Result<Vec<u8>> {
     if payload.len() < 8 {
         return Err(ProtocolError::new(
@@ -205,6 +225,10 @@ pub fn decompress_payload(payload: &[u8], max_output: usize) -> Result<Vec<u8>> 
 }
 
 /// Wrap `plain_payload` in the size envelope with a literal-only LZO1X body.
+///
+/// # Errors
+///
+/// Returns an error if `plain_payload` is longer than [`MAX_MESSAGE`].
 pub fn make_compressed_payload(plain_payload: &[u8]) -> Result<Vec<u8>> {
     if plain_payload.len() > MAX_MESSAGE {
         return Err(ProtocolError::new(
@@ -222,6 +246,12 @@ pub fn make_compressed_payload(plain_payload: &[u8]) -> Result<Vec<u8>> {
 /// Inflate a DEFLATE stream: zlib-framed first, raw-DEFLATE as a fallback.
 /// Returns the bytes and which framing succeeded (`"zlib"` or `"raw_deflate"`).
 /// Rejects incomplete streams, trailing bytes, and output beyond `limit`.
+///
+/// # Errors
+///
+/// Returns an error if the data is neither a complete zlib stream nor a complete
+/// raw-DEFLATE stream, has bytes after the stream end, or inflates to more than
+/// `limit` bytes. The message carries the failure of each attempt.
 pub fn inflate_inner(data: &[u8], limit: usize) -> Result<(Vec<u8>, &'static str)> {
     let zlib_err = match try_inflate(data, limit, true) {
         Ok(v) => return Ok((v, "zlib")),
@@ -273,6 +303,11 @@ fn try_inflate(data: &[u8], limit: usize, header: bool) -> Result<Vec<u8>> {
 
 /// Compress with zlib (or raw DEFLATE when `raw`). Used to build history
 /// fixtures; the exact bytes are not pinned by any vector, only round-trip.
+///
+/// # Panics
+///
+/// Panics only if the in-memory encoder reports an I/O error, which writing to a
+/// `Vec` does not produce.
 pub fn deflate(data: &[u8], raw: bool) -> Vec<u8> {
     if raw {
         let mut e = DeflateEncoder::new(Vec::new(), Compression::default());

@@ -1,11 +1,39 @@
 # broker-wire-session
 
-Blocking MT5-compatible direct TCP session client built on `broker-wire-codec`.
+[![crates.io](https://img.shields.io/crates/v/broker-wire-session.svg)](https://crates.io/crates/broker-wire-session)
+[![docs.rs](https://img.shields.io/docsrs/broker-wire-session)](https://docs.rs/broker-wire-session)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Jordan-Hall/broker-wire/blob/master/LICENSE)
 
-> **Disclaimer:** Independent, unofficial, unapproved open-source library. Not
-> affiliated with, endorsed by, approved by, or supported by MetaQuotes Ltd
-> (`MT5` / `MetaTrader 5`) or any broker. All trademarks belong to their
-> respective owners.
+Blocking **MT5-compatible** direct TCP session client built on
+[`broker-wire-codec`](https://crates.io/crates/broker-wire-codec). Part of the
+[`broker-wire`](https://crates.io/crates/broker-wire) SDK.
+
+> **Disclaimer:** Independent, unofficial, unapproved open-source protocol
+> reimplementation. Not affiliated with, endorsed by, approved by, or supported
+> by MetaQuotes Ltd (`MT5` / `MetaTrader 5`) or any broker. All trademarks
+> belong to their respective owners. You are responsible for complying with
+> your broker's Terms of Service.
+
+## Part of the broker-wire family
+
+| Crate | Purpose |
+|---|---|
+| [`broker-wire`](https://crates.io/crates/broker-wire) · [docs](https://docs.rs/broker-wire) | Umbrella SDK |
+| [`broker-wire-codec`](https://crates.io/crates/broker-wire-codec) · [docs](https://docs.rs/broker-wire-codec) | MT5-compatible binary codecs |
+| **`broker-wire-session`** (this crate) · [docs](https://docs.rs/broker-wire-session) | Blocking direct TCP client |
+| [`broker-wire-webterm`](https://crates.io/crates/broker-wire-webterm) · [docs](https://docs.rs/broker-wire-webterm) | Async WebSocket gateway client |
+| [`broker-wire-fix`](https://crates.io/crates/broker-wire-fix) · [docs](https://docs.rs/broker-wire-fix) | FIX 4.4 / 5.0 SP2 engine |
+| [`broker-wire-openapi`](https://crates.io/crates/broker-wire-openapi) · [docs](https://docs.rs/broker-wire-openapi) | cTrader Open API-compatible protobuf client |
+
+Source: <https://github.com/Jordan-Hall/broker-wire>
+
+## Install
+
+```toml
+[dependencies]
+# The `live` feature opens real sockets; without it the crate does no I/O.
+broker-wire-session = { version = "0.1", features = ["live"] }
+```
 
 `Session` owns TCP framing, authentication, directional ciphers and message
 reassembly. `client::Client` maintains synchronized account state,
@@ -20,7 +48,7 @@ profile supplies expected account/server identity and compatibility metadata.
 ## Authentication boundary
 
 `broker_wire_codec::challenge` interprets tag-28 and tag-35 programs for client build
-6182. It computes fresh answers for each response; there is no captured-answer
+6182. It computes fresh answers for each response; there is no precomputed-answer
 lookup, challenge-hash enrollment, zero fallback or remote calculation service.
 
 Profile JSON contains `client_build`, `server_build`, `environment`, and a

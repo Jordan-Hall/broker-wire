@@ -31,4 +31,4 @@ current position for later messages.
 
 Certificate and OTP serialization remain in the codec. Certificate enrollment,
 passkeys and live certificate authentication are outside the verified socket path.
-Raw authentication captures contain key material and must remain local.
+Authentication frames from your own sessions contain key material and must stay local.

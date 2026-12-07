@@ -14,6 +14,14 @@ use sha2::{Digest, Sha256};
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 
 /// Derive the AES session key from the credential digest and TLV-7 value.
+///
+/// The TLV-7 value is zero-padded to a multiple of 16 bytes and encrypted with
+/// AES-128-CBC (zero IV, no padding) under `digest`. The result is as long as
+/// the padded value.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] when `tag7_value` is empty.
 pub fn derive_session_key_from_digest(digest: &[u8; 16], tag7_value: &[u8]) -> Result<Vec<u8>> {
     if tag7_value.is_empty() {
         return Err(ProtocolError::new("session key TLV 7 is empty"));
@@ -34,6 +42,12 @@ pub fn session_key_padded_input(tag7_value: &[u8]) -> Vec<u8> {
     material
 }
 
+/// Derive the AES session key from credentials: [`password_hash`] of
+/// `login`/`password`, then [`derive_session_key_from_digest`].
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] when `tag7_value` is empty.
 pub fn derive_session_key(login: u64, password: &str, tag7_value: &[u8]) -> Result<Vec<u8>> {
     derive_session_key_from_digest(&password_hash(login, password), tag7_value)
 }
@@ -52,6 +66,8 @@ pub fn derive_trade_key_from_digest(digest: &[u8; 16], tag27_value: &[u8]) -> [u
     h.finalize().into()
 }
 
+/// Derive the 32-byte trade signing key from credentials: [`password_hash`] of
+/// `login`/`password`, then [`derive_trade_key_from_digest`].
 pub fn derive_trade_key(login: u64, password: &str, tag27_value: &[u8]) -> [u8; 32] {
     derive_trade_key_from_digest(&password_hash(login, password), tag27_value)
 }

@@ -24,6 +24,10 @@ pub fn market_data_request(md_req_id: &str, symbols: &[&str]) -> Message {
 
 /// Extract (symbol, bid, ask) from a snapshot/incremental if present. This is a
 /// simplified reader: it pairs MDEntryType(269) with MDEntryPx(270) in order.
+///
+/// Returns `None` unless the message type is `W` or `X`. The symbol is empty
+/// when tag 55 is absent, and a side is `None` when no entry of that type
+/// (`0` bid, `1` offer) carried a parsable price; the last entry wins.
 pub fn read_bid_ask(m: &Message) -> Option<(String, Option<f64>, Option<f64>)> {
     if !matches!(m.msg_type(), Some("W") | Some("X")) {
         return None;

@@ -6,11 +6,14 @@ use broker_wire_codec::{
 };
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 
+#[derive(Debug)]
 struct Route {
     address: String,
     learned: bool,
 }
 
+/// Pool of bootstrap and broker-advertised TCP endpoints with failover rotation.
+#[derive(Debug)]
 pub struct EndpointPool {
     routes: Vec<Route>,
     last_peer: Option<SocketAddr>,
@@ -55,8 +58,13 @@ fn public_address(address: SocketAddr) -> bool {
 }
 
 impl EndpointPool {
-    /// Comma-separated host:port or [IPv6]:port bootstrap addresses.
+    /// Comma-separated `host:port` or `[IPv6]:port` bootstrap addresses.
     /// Explicit seeds may be private addresses for local gateways/tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if any address is invalid or if the number
+    /// of unique seed addresses is outside `1..=32`.
     pub fn new(seeds: &str) -> Result<Self> {
         let mut routes = Vec::new();
         for address in seeds.split(',').map(str::trim) {
@@ -81,6 +89,9 @@ impl EndpointPool {
         })
     }
 
+    /// Record valid, unique addresses from broker-advertised [`AccessPoint`]s,
+    /// up to 64 total routes. Learned routes resolving to non-public IPs are
+    /// skipped when dialing.
     pub fn learn(&mut self, points: &[AccessPoint]) {
         for address in points.iter().flat_map(|p| &p.addresses) {
             if self.routes.len() >= 64 {
@@ -95,6 +106,7 @@ impl EndpointPool {
         }
     }
 
+    /// Iterate over all bootstrap and learned `host:port` addresses in the pool.
     pub fn addresses(&self) -> impl Iterator<Item = &str> {
         self.routes.iter().map(|r| r.address.as_str())
     }
@@ -103,6 +115,13 @@ impl EndpointPool {
         self.last_peer = Some(peer);
     }
 
+    /// Dial the last authenticated peer (if any) followed by resolved pool
+    /// routes, rotating the starting route for subsequent reconnects.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if no resolved endpoint accepts a TCP
+    /// connection within the connect timeout.
     pub fn connect(&mut self) -> Result<Session> {
         let mut targets = Vec::new();
         if let Some(peer) = self.last_peer.take() {

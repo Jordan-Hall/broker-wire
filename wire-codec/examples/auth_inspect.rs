@@ -1,7 +1,7 @@
 //! Offline structural inspection of a command-1 authentication result.
 //!
 //! Takes either the decrypted result body or, with `--frame`, the complete
-//! wire frame as captured, and prints its redacted [`AuthSummary`]: status,
+//! wire frame as received, and prints its redacted [`AuthSummary`]: status,
 //! builds and the tag list with lengths only. No network, keys, credentials,
 //! tag values or order operations. Useful when a broker or client build that
 //! has not been checked yet fails to authenticate.

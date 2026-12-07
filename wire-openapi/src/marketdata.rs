@@ -3,8 +3,11 @@
 use crate::message::ProtoMessage;
 use crate::protobuf::{self, Writer};
 
+/// Payload type of `SubscribeSpotsReq`.
 pub const SUBSCRIBE_SPOTS_REQ: u32 = 2127;
+/// Payload type of `UnsubscribeSpotsReq`.
 pub const UNSUBSCRIBE_SPOTS_REQ: u32 = 2129;
+/// Payload type of `SpotEvent`.
 pub const SPOT_EVENT: u32 = 2131;
 
 /// SubscribeSpotsReq (2127): ctidTraderAccountId(1), symbolId(repeated 2).
@@ -17,6 +20,7 @@ pub fn subscribe_spots(ctid: i64, symbol_ids: &[i64]) -> ProtoMessage {
     ProtoMessage::new(SUBSCRIBE_SPOTS_REQ, w.finish())
 }
 
+/// UnsubscribeSpotsReq (2129): ctidTraderAccountId(1), symbolId(repeated 2).
 pub fn unsubscribe_spots(ctid: i64, symbol_ids: &[i64]) -> ProtoMessage {
     let mut w = Writer::new();
     w.int64(1, ctid);
@@ -30,12 +34,20 @@ pub fn unsubscribe_spots(ctid: i64, symbol_ids: &[i64]) -> ProtoMessage {
 /// scaled by 10^5 in the Open API wire format (caller divides by the symbol's digits factor).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpotEvent {
+    /// Symbol the quote belongs to (field 2).
     pub symbol_id: i64,
+    /// Bid as a scaled integer (field 3), when the event carries it.
     pub bid: Option<i64>,
+    /// Ask as a scaled integer (field 4), when the event carries it.
     pub ask: Option<i64>,
 }
 
 impl SpotEvent {
+    /// Parse a `SpotEvent` envelope.
+    ///
+    /// Returns `None` when the payload type is not [`SPOT_EVENT`], the payload is
+    /// not valid protobuf, or the symbol ID (field 2) is missing. Bid and ask are
+    /// independently optional.
     pub fn parse(pm: &ProtoMessage) -> Option<SpotEvent> {
         if pm.payload_type != SPOT_EVENT {
             return None;

@@ -1,5 +1,5 @@
-// FixClient over a localhost acceptor: logon, server TestRequest auto-answered
-// with a Heartbeat, then an order whose ExecutionReport is surfaced by pump().
+//! FixClient over a localhost acceptor: logon, server TestRequest auto-answered
+//! with a Heartbeat, then an order whose ExecutionReport is surfaced by pump().
 use broker_wire_fix::connector::FixConn;
 use broker_wire_fix::order::ExecReport;
 use broker_wire_fix::{FixClient, FixVersion, Message, NewOrder, OrdType, Session, Side, Tif};

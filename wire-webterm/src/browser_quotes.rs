@@ -1,32 +1,72 @@
+//! Strict decoder for [`CMD_QUOTES`](crate::protocol::CMD_QUOTES) and [`CMD_TICK_STATS`](crate::protocol::CMD_TICK_STATS) packets.
+//!
 //! Quote prices retain source clock limitations; neither packet format grants execution authority.
 use crate::browser_catalog::{CatalogSymbol, compressed_catalog};
 use serde::Serialize;
 
+/// Classified and decimal-scaled bid/ask quote state.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum Price {
-    Unquoted { bid: f64, ask: f64 },
-    Quoted { bid: f64, ask: f64 },
-    Crossed { bid: f64, ask: f64 },
+    /// Either side is zero, indicating no complete two-sided quote.
+    Unquoted {
+        /// Scaled bid price.
+        bid: f64,
+        /// Scaled ask price.
+        ask: f64,
+    },
+    /// Positive two-sided quote with `bid <= ask`.
+    Quoted {
+        /// Scaled bid price.
+        bid: f64,
+        /// Scaled ask price.
+        ask: f64,
+    },
+    /// Positive two-sided quote with `ask < bid`.
+    Crossed {
+        /// Scaled bid price.
+        bid: f64,
+        /// Scaled ask price.
+        ask: f64,
+    },
 }
+/// Single quote entry decoded from a quote push or tick-statistics packet.
 #[derive(Debug, Serialize)]
 pub struct QuoteRead {
+    /// Instrument symbol name resolved from the symbol catalog.
     pub symbol: String,
+    /// Numeric symbol identifier carried in the packet.
     pub symbol_id: u32,
+    /// Classified and scaled bid/ask price.
     pub price: Price,
+    /// Server-clock timestamp in milliseconds as a decimal string for
+    /// [`CMD_TICK_STATS`](crate::protocol::CMD_TICK_STATS) records, or `None`
+    /// for [`CMD_QUOTES`](crate::protocol::CMD_QUOTES) pushes.
     pub server_time_ms: Option<String>,
 }
+/// Decoded batch of quotes from one gateway packet.
 #[derive(Debug, Serialize)]
 pub struct QuotePacket {
+    /// Schema version of the serialized JSON document (currently `1`).
     pub schema_version: u8,
+    /// Source tag (`"quote-push"` or `"tick-statistics"`).
     pub source: &'static str,
+    /// Freshness marker (`"not-established"`).
     pub freshness: &'static str,
+    /// Decoded quote entries in packet order.
     pub quotes: Vec<QuoteRead>,
 }
+/// Catalog-indexed decoder for [`CMD_QUOTES`](crate::protocol::CMD_QUOTES) and [`CMD_TICK_STATS`](crate::protocol::CMD_TICK_STATS) packets.
+#[derive(Debug)]
 pub struct QuoteDecoder {
     symbols: std::collections::HashMap<u32, CatalogSymbol>,
 }
 impl QuoteDecoder {
+    /// Builds a decoder indexed by symbol id from a compressed [`CMD_SYMBOLS`](crate::protocol::CMD_SYMBOLS) catalog body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if [`compressed_catalog`] rejects `catalog`.
     pub fn new(catalog: &[u8]) -> Result<Self, String> {
         Ok(Self {
             symbols: compressed_catalog(catalog)?
@@ -36,6 +76,17 @@ impl QuoteDecoder {
                 .collect(),
         })
     }
+    /// Decodes a [`CMD_QUOTES`](crate::protocol::CMD_QUOTES) or [`CMD_TICK_STATS`](crate::protocol::CMD_TICK_STATS) body into a [`QuotePacket`].
+    ///
+    /// Raw bid and ask values are divided by `10^digits` using the symbol's catalog precision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `command` is neither [`CMD_QUOTES`](crate::protocol::CMD_QUOTES)
+    /// nor [`CMD_TICK_STATS`](crate::protocol::CMD_TICK_STATS), if `body` is not
+    /// an exact multiple of the record size or contains more than 5,000 records,
+    /// if a symbol id is absent from the catalog, or if any bid or ask is
+    /// negative or non-finite.
     pub fn decode(&self, body: &[u8], command: u16) -> Result<QuotePacket, String> {
         let (size, bid_offset, ask_offset, source) = match command {
             crate::protocol::CMD_QUOTES => (crate::protocol::QUOTE_SIZE, 12, 20, "quote-push"),
@@ -53,7 +104,7 @@ impl QuoteDecoder {
             let symbol = self
                 .symbols
                 .get(&id)
-                .ok_or("Quote symbol is absent from the captured catalog")?;
+                .ok_or("Quote symbol is absent from the loaded catalog")?;
             let scale = 10f64.powi(symbol.digits as i32);
             let bid =
                 f64::from_le_bytes(raw[bid_offset..bid_offset + 8].try_into().unwrap()) / scale;
@@ -88,6 +139,11 @@ impl QuoteDecoder {
             quotes,
         })
     }
+    /// Decodes a quote packet with [`Self::decode`] and serializes it as compact JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if [`Self::decode`] fails or if JSON serialization fails.
     pub fn json(&self, body: &[u8], command: u16) -> Result<String, String> {
         serde_json::to_string(&self.decode(body, command)?)
             .map_err(|_| "Quote read encoding failed".into())

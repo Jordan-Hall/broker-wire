@@ -1,6 +1,6 @@
-// End-to-end FIX flow simulation (no socket): client logon -> server ack ->
-// client NewOrderSingle(buy limit) -> server ExecutionReport(filled), verified
-// through the real Session/FixFramer/order code paths.
+//! End-to-end FIX flow simulation (no socket): client logon -> server ack ->
+//! client NewOrderSingle(buy limit) -> server ExecutionReport(filled), verified
+//! through the real Session/FixFramer/order code paths.
 use broker_wire_fix::order::ExecReport;
 use broker_wire_fix::{FixFramer, FixVersion, Message, NewOrder, OrdType, Session, Side, Tif};
 

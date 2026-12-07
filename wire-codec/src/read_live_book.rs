@@ -36,7 +36,7 @@ fn position_valid(value: &Deal) -> Result<()> {
     crate::read_snapshot::position_projection(value)?;
     Ok(())
 }
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct State {
     symbols: BTreeMap<i32, Symbol>,
     symbol_names: BTreeMap<String, i32>,
@@ -100,10 +100,24 @@ impl State {
         Ok(())
     }
 }
+/// Owned book of symbols, orders and positions, seeded from a
+/// [`SynchronizedState`] and then updated from pushed command-55 payloads.
+///
+/// The seed is copied, so the original state is never modified. Completeness
+/// and freshness are not claimed: the JSON view reports both as unknown. A
+/// failed [`Self::push`] closes the book permanently.
+#[derive(Debug)]
 pub struct NativeLiveBook {
     state: Option<State>,
 }
 impl NativeLiveBook {
+    /// Build a book from a synchronized baseline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any of symbols, orders or positions exceeds 5,000,
+    /// a seed id or ticket is duplicated, or a record has an invalid identity,
+    /// kind, symbol name or unrepresentable projection.
     pub fn from_sync(seed: &SynchronizedState) -> Result<Self> {
         if seed.symbols.len() > MAX_RECORDS
             || seed.orders.len() > MAX_RECORDS
@@ -133,6 +147,7 @@ impl NativeLiveBook {
         }
         Ok(Self { state: Some(state) })
     }
+    /// Close the book, discarding its contents; later pushes and views fail.
     pub fn close(&mut self) {
         self.state = None;
     }
@@ -158,6 +173,19 @@ impl NativeLiveBook {
             .ok_or_else(|| error("Native observed book is closed"))?;
         Ok(state.symbols.values().cloned().collect())
     }
+    /// Apply one pushed command-55 payload (see [`crate::updates`]).
+    ///
+    /// Symbol, order and position changes are merged by id/ticket (orders
+    /// deleted on [`Change::Delete`]; positions removed when volume or position
+    /// id is zero), and a non-zero position-change balance is recorded as the
+    /// observed `(balance, credit)`. Account and other updates are ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the book is closed, the payload exceeds 4 MiB or
+    /// fails to decode, a record is invalid, a balance is not finite, or a
+    /// record limit (5,000 each) is exceeded. On any error the book is left
+    /// closed.
     pub fn push(&mut self, payload: &[u8]) -> Result<()> {
         let mut state = self
             .state
@@ -198,6 +226,15 @@ impl NativeLiveBook {
         self.state = Some(state);
         Ok(())
     }
+    /// Serialise the book as a JSON string (schema version 1).
+    ///
+    /// The document lists `symbols`, `orders` and `positions`, an
+    /// `observed_balance` object (`balance`, `credit`) or null, and marks
+    /// `completeness` as `unknown` and `live_freshness` as `not_established`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the book is closed or a record cannot be projected.
     pub fn json(&self) -> Result<String> {
         let state = self
             .state

@@ -9,9 +9,11 @@
 //! Pass what the bridge reports for one symbol and this reports every offset
 //! in that symbol's record holding it:
 //!
-//!     WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. SYMBOL=XAUUSD \
-//!     CONTRACT=100 TICK_VALUE=0.7486430844095078 POINT=0.01 \
-//!     webterm-symbol-probe
+//! ```sh
+//! WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. SYMBOL=XAUUSD \
+//! CONTRACT=100 TICK_VALUE=0.7486430844095078 POINT=0.01 \
+//! webterm-symbol-probe
+//! ```
 
 use broker_wire_webterm::Client;
 use broker_wire_webterm::protocol::CMD_SYMBOLS;

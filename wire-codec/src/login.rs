@@ -16,16 +16,27 @@ fn q_of(challenge: &[u8; 16]) -> u64 {
     u64::from_le_bytes(challenge[0..8].try_into().unwrap())
 }
 
+/// The login ids and tag values derived for a command-12 request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginValues {
+    /// Login id derived from the `F28` result.
     pub login_id: u64,
+    /// Extended login id derived from the `F35` result.
     pub extended_login_id: u64,
+    /// Value of TLV tag 88: `login_id` XOR the wrapper constant, little-endian.
     pub tag88_value: [u8; 8],
+    /// Value of TLV tag 134: `extended_login_id` XOR the wrapper constant,
+    /// little-endian.
     pub tag134_value: [u8; 8],
 }
 
 /// Combine supplied `F28`/`F35` results into the login ids and their command-12
 /// tag values. `f28_result`/`f35_result` are the external computation outputs.
+///
+/// `login` is the account login, `client_build` and `server_build` the build
+/// numbers (the server build selects which adjustments apply), and `challenge`
+/// the 16-byte server challenge, of which the first eight bytes are used as a
+/// little-endian `u64`.
 pub fn login_value_wrapper(
     login: u64,
     client_build: u32,
@@ -69,6 +80,10 @@ pub fn login_value_wrapper(
 /// with no leading count. `login_id`/`extended_login_id` come from
 /// [`login_value_wrapper`]. `environment_text` supplies tag 127 in the modern
 /// profile; its metadata generator (spec §8.2) is out of scope here.
+///
+/// `unix_seconds` is the request timestamp (tag 24). The modern profile, chosen
+/// when `client_build > 4200` and `server_build >= 4200`, adds tags 132, 127 and
+/// 134; a missing `environment_text` is sent as an empty string.
 pub fn make_sync_request(
     login: u64,
     client_build: u32,

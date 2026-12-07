@@ -1,14 +1,19 @@
-//! rustls client config that accepts the broker's web-terminal certificate.
+//! rustls client configuration for connecting to a web-gateway host.
 //!
-//! A broker's `/terminal` host is often an IP or accelerator name that does
-//! not match the cert SAN. The web terminal connects to that IP without host
-//! skips hostname checks the same way. No OpenSSL: this has to link on Android.
+//! A broker's `/terminal` host is often an IP address or an accelerator name
+//! that does not match the certificate's subject alternative names, so a
+//! normal hostname check would reject it. This configuration therefore does
+//! **not** authenticate the server: it accepts any certificate chain, any
+//! hostname and any handshake signature. TLS here gives transport encryption
+//! only, not protection against an active network attacker. No OpenSSL:
+//! rustls with the `ring` provider links on Android.
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
 use std::sync::{Arc, Once};
 
+/// A certificate verifier that accepts every server certificate and signature.
 #[derive(Debug)]
 struct AcceptAny;
 
@@ -51,7 +56,15 @@ impl ServerCertVerifier for AcceptAny {
 
 static CRYPTO: Once = Once::new();
 
-pub fn client_config() -> Result<Arc<ClientConfig>, String> {
+/// Builds the shared client configuration (certificate verification disabled,
+/// no client certificate) and installs the `ring` crypto provider as the
+/// process default on first use.
+///
+/// # Errors
+///
+/// Currently never fails; the `Result` leaves room for configuration sources
+/// that can.
+pub(crate) fn client_config() -> Result<Arc<ClientConfig>, String> {
     CRYPTO.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
     });

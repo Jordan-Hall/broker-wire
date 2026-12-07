@@ -4,7 +4,9 @@
 //! mode; contract size, tick size and volume limits come from
 //! `CMD_SYMBOL_INFO`. Read-only: one login, no trading.
 //!
-//!     WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. SYMBOLS=XAUUSD,EURUSD webterm-spec-probe
+//! ```sh
+//! WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. SYMBOLS=XAUUSD,EURUSD webterm-spec-probe
+//! ```
 
 use broker_wire_webterm::Client;
 

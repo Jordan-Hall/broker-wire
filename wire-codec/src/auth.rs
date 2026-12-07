@@ -68,6 +68,10 @@ pub fn make_auth(
 /// Build the plaintext command-2 certificate continuation. The supplied
 /// signature must already be an RSA PKCS#1 v1.5 SHA-1 signature of the server
 /// challenge. Only its wire byte reversal is performed here; no key is read.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] if `signature` or `certificate_der` is empty.
 pub fn certificate_continuation_payload(
     signature: &[u8],
     certificate_der: &[u8],
@@ -85,16 +89,26 @@ pub fn certificate_continuation_payload(
     Ok(body)
 }
 
+/// Decoded 32-byte plaintext challenge reply from the server (command 0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Challenge {
+    /// Uninterpreted signed 16-bit header field at byte offset 0.
     pub unknown_i16_0: i16,
+    /// Server status code at byte offset 2 (`0` indicates acceptance).
     pub status: i32,
+    /// Uninterpreted signed 16-bit field at byte offset 6.
     pub unknown_i16_6: i16,
+    /// 16-byte server challenge at byte offset 8.
     pub challenge: [u8; 16],
+    /// Four uninterpreted signed 16-bit trailing fields at byte offsets 24..32.
     pub unknown_tail_i16: [i16; 4],
 }
 
 /// Parse the 32-byte plaintext challenge reply (`<h i h 16s 4h>`).
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] if `payload` is not exactly 32 bytes.
 pub fn parse_challenge(payload: &[u8]) -> Result<Challenge> {
     if payload.len() != 32 {
         return Err(ProtocolError::new(
@@ -119,16 +133,31 @@ pub fn parse_challenge(payload: &[u8]) -> Result<Challenge> {
     })
 }
 
+/// Decoded plaintext authentication result (command 1 reply).
+///
+/// `opaque_16_bytes` and all TLV values are zeroized on drop. Its `Debug`
+/// implementation formats only [`AuthResult::summary`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuthResult {
+    /// Uninterpreted signed 32-bit field at byte offset 0.
     pub unknown_i32_0: i32,
+    /// Authentication status code at byte offset 4 (`0` for success, `1003` when
+    /// a client certificate is required).
     pub status: i32,
+    /// Uninterpreted signed 32-bit field at byte offset 8.
     pub unknown_i32_8: i32,
+    /// Uninterpreted signed 64-bit field at byte offset 12.
     pub unknown_i64_12: i64,
+    /// Uninterpreted signed 32-bit field at byte offset 20.
     pub unknown_i32_20: i32,
+    /// Broker server build number at byte offset 24.
     pub server_build: i16,
+    /// Secondary / record-format build number at byte offset 26.
     pub secondary_build: i16,
+    /// 16-byte opaque value at byte offset 28 (zeroized on drop).
     pub opaque_16_bytes: [u8; 16],
+    /// Ordered `(tag, value)` TLV entries following the 44-byte header (values
+    /// are zeroized on drop).
     pub tlvs: Vec<(u8, Vec<u8>)>,
 }
 
@@ -151,14 +180,21 @@ impl std::fmt::Debug for AuthResult {
 /// values or opaque bytes. Does not establish authentication success/readiness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSummary {
+    /// Authentication status code from [`AuthResult::status`].
     pub status: i32,
+    /// Broker server build number.
     pub server_build: i16,
+    /// Secondary record-format build number ([`AuthResult::secondary_build`]).
     pub record_build: i16,
+    /// `true` when `status == 1003`, indicating certificate continuation is required.
     pub certificate_required: bool,
+    /// Ordered `(tag, byte_len)` pairs from [`AuthResult::tlvs`], omitting values.
     pub tags: Vec<(u8, usize)>,
 }
 
 impl AuthResult {
+    /// Build a sanitized [`AuthSummary`] containing status, build numbers, and
+    /// TLV tag lengths without sensitive values.
     pub fn summary(&self) -> AuthSummary {
         AuthSummary {
             status: self.status,
@@ -176,6 +212,11 @@ impl AuthResult {
 
 /// Parse the plaintext authentication result: a 44-byte fixed head
 /// (`<i i i q i h h 16s>`) followed by a TLV list.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] if `payload` is shorter than 44 bytes or if the
+/// trailing TLV list is malformed.
 pub fn parse_auth_result(payload: &[u8]) -> Result<AuthResult> {
     if payload.len() < 44 {
         return Err(ProtocolError::new(

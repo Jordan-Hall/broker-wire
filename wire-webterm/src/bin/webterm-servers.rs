@@ -1,7 +1,9 @@
 //! List a broker's server names from a configured directory service, so callers can offer them rather than
 //! asking anyone to type one exactly right.
 //!
-//!     BROKER=ExampleBroker webterm-servers
+//! ```sh
+//! BROKER=ExampleBroker webterm-servers
+//! ```
 
 #[tokio::main]
 async fn main() {

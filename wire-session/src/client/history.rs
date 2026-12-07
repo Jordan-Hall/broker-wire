@@ -13,6 +13,11 @@ use std::collections::BTreeMap;
 impl Client {
     /// Times are broker-clock seconds, matching the protocol. The application
     /// boundary owns conversion to UTC and timeframe aggregation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] on transport, decoding, or deal-cache
+    /// capacity errors.
     pub fn deals(&mut self, from: i64, to: i64) -> Result<Vec<Deal>> {
         let mut request = DealRequest::new(from, to);
         loop {
@@ -23,6 +28,15 @@ impl Client {
         }
     }
 
+    /// Fetch historical orders whose `time_done` falls in `[from, to)` in
+    /// broker-clock Unix seconds, sorted by `(time_done, ticket)`.
+    ///
+    /// Returns an empty `Vec` when `from >= to`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] on transport failure or an unexpected or
+    /// malformed history response.
     pub fn orders(&mut self, from: i64, to: i64) -> Result<Vec<Order>> {
         if from >= to {
             return Ok(Vec::new());
@@ -43,6 +57,13 @@ impl Client {
     /// asked for, a few days an answer: reaching a day N months back costs
     /// every day in between. Only the days in range are kept in memory; see
     /// [`TickWalk`] to stream the days instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `symbol` is unknown, if the range is
+    /// outside the date-token calendar range or spans more than 31 days, if
+    /// the output exceeds [`broker_wire_codec::tick_history::MAX_TICKS`], or
+    /// on transport or decoding failure.
     pub fn ticks(&mut self, symbol: &str, from: i64, to: i64) -> Result<Vec<HistoricalTick>> {
         self.symbol(symbol)?;
         if from >= to {
@@ -80,6 +101,13 @@ impl Client {
         Ok(output)
     }
 
+    /// Fetch historical M1 bars for `symbol` over `[from, to)` in broker-clock
+    /// Unix seconds, paginating backwards via [`BarRequest`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `symbol` is unknown, if pagination fails
+    /// or exceeds 256 pages, or on transport or decoding failure.
     pub fn bars(&mut self, symbol: &str, from: i64, to: i64) -> Result<Vec<Bar>> {
         let mut request = BarRequest::new(symbol.to_string(), from, to);
         loop {
@@ -110,6 +138,7 @@ fn date(seconds: i64) -> Result<(i32, i32, i32)> {
 
 /// A nonblocking paginated query. The owner polls the client socket between
 /// advances; snapshots, quotes and trade receipts remain available meanwhile.
+#[derive(Debug)]
 pub struct BarRequest {
     symbol: String,
     from: i64,
@@ -120,6 +149,8 @@ pub struct BarRequest {
     bars: BTreeMap<i64, Bar>,
 }
 impl BarRequest {
+    /// Create a paginated bar-history query for `symbol` over `[from, to)` in
+    /// broker-clock Unix seconds.
     pub fn new(symbol: String, from: i64, to: i64) -> Self {
         Self {
             symbol,
@@ -131,6 +162,18 @@ impl BarRequest {
             bars: BTreeMap::new(),
         }
     }
+    /// Advance the query by consuming a completed response or issuing the next
+    /// monthly page request.
+    ///
+    /// Returns `Ok(None)` while waiting for a response, or `Ok(Some(bars))`
+    /// sorted chronologically once complete.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `symbol` is unknown, if a response names
+    /// another symbol, if pagination makes no progress or exceeds 256 pages,
+    /// if a timestamp is outside the date-token range, or on request or
+    /// decoding failure.
     pub fn advance(&mut self, client: &mut Client) -> Result<Option<Vec<Bar>>> {
         client.symbol(&self.symbol)?;
         if self.from >= self.to {
@@ -207,6 +250,7 @@ const MAX_TICK_ROUNDS: usize = 4096;
 /// can store them and drop them. Only the days' descriptors are kept. Days
 /// whose descriptors are passed in `held` (from an earlier walk, unchanged)
 /// are skipped by the broker.
+#[derive(Debug)]
 pub struct TickWalk {
     symbol: String,
     oldest_day: i64,
@@ -218,6 +262,14 @@ pub struct TickWalk {
 }
 
 impl TickWalk {
+    /// Create a tick-history walk for `symbol` back to `oldest_day`
+    /// (broker-clock days since 1970-01-01), skipping days already described in
+    /// `held`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `oldest_day` is outside the date-token
+    /// calendar range or if `held` contains more than 4096 entries.
     pub fn new(symbol: String, oldest_day: i64, held: Vec<TickCache>) -> Result<Self> {
         let token = date(oldest_day * 86_400)?;
         if held.len() > MAX_TICK_ROUNDS {
@@ -240,6 +292,12 @@ impl TickWalk {
     }
 
     /// `Ok(None)` while an answer is awaited: poll the client and call again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `symbol` is unknown, if a response names
+    /// another symbol or makes no progress, if continuation exceeds 4096 rounds
+    /// or held days, or on request or decoding failure.
     pub fn advance(&mut self, client: &mut Client) -> Result<Option<TickStep>> {
         client.symbol(&self.symbol)?;
         if self.finished {
@@ -311,6 +369,11 @@ impl TickWalk {
 
 /// Broker-clock days since 1970 of a tick container's date field, which
 /// packs the calendar date as the request's date token does.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] if the unpacked month is outside `1..=12` or
+/// the day is outside `1..=31`.
 pub fn token_day(token: u16) -> Result<i64> {
     let (y, m, d) = (
         1970 + i64::from(token >> 9),
@@ -328,12 +391,16 @@ pub fn token_day(token: u16) -> Result<i64> {
     Ok(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
 }
 
+/// Nonblocking deal-history query over `[from, to)` in broker-clock Unix
+/// seconds, backed by the client's session deal cache.
+#[derive(Debug)]
 pub struct DealRequest {
     from: i64,
     to: i64,
     pending: Option<super::Request>,
 }
 impl DealRequest {
+    /// Create a deal-history query covering `[from, to)` in broker-clock Unix seconds.
     pub fn new(from: i64, to: i64) -> Self {
         Self {
             from,
@@ -341,6 +408,16 @@ impl DealRequest {
             pending: None,
         }
     }
+    /// Advance the query, returning cached deals immediately when covered or
+    /// issuing/completing a command 101 request.
+    ///
+    /// Returns `Ok(None)` while waiting for a response, or `Ok(Some(deals))`
+    /// sorted by `(time, ticket)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] on request failure, unexpected response
+    /// type, decoding error, or deal-cache capacity overflow.
     pub fn advance(&mut self, client: &mut Client) -> Result<Option<Vec<Deal>>> {
         if self.from >= self.to {
             return Ok(Some(Vec::new()));

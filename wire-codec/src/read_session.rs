@@ -39,6 +39,11 @@ enum State {
     Closed,
 }
 
+/// Offline state machine for authenticating, synchronizing, reading updates,
+/// and framing signed trade requests over an externally managed transport.
+///
+/// Its `Debug` output prints only the current phase, sequence counter, and
+/// buffered trade-result count.
 pub struct NativeReadSession {
     state: State,
     profile: LoginProfile,
@@ -50,6 +55,16 @@ pub struct NativeReadSession {
     trade_ids: std::collections::BTreeSet<i32>,
     /// Final trade results (command 55, type 35) not yet taken by the host.
     trade_results: Vec<crate::records::TradeResult>,
+}
+
+impl std::fmt::Debug for NativeReadSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeReadSession")
+            .field("phase", &self.phase())
+            .field("sequence", &self.sequence)
+            .field("pending_trade_results", &self.trade_results.len())
+            .finish_non_exhaustive()
+    }
 }
 /// Final trade results kept for the host between reads.
 const MAX_TRADE_RESULTS: usize = 1024;
@@ -69,6 +84,15 @@ fn account_valid(account: AccountState, login: u64) -> Result<()> {
     Ok(())
 }
 impl NativeReadSession {
+    /// Create a new session in the `"initial"` phase after validating the
+    /// canonical decimal `login`, password size, and `profile_json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `login` is not a positive canonical
+    /// `u64`, if `password` exceeds 16 KiB, if `profile_json` exceeds 64 KiB
+    /// or fails [`LoginProfile::from_json`], account, or build validation, or
+    /// if `profile.server_build` is outside `1..=i16::MAX`.
     pub fn new(login: &str, password: &str, profile_json: &str) -> Result<Self> {
         let parsed = login
             .parse::<u64>()
@@ -113,6 +137,8 @@ impl NativeReadSession {
         self.sequence = self.sequence.wrapping_add(1).max(1);
         self.sequence
     }
+    /// Current session phase name (`"initial"`, `"hello"`, `"challenge"`,
+    /// `"auth"`, `"authenticated"`, `"sync"`, `"ready"`, or `"closed"`).
     pub fn phase(&self) -> &'static str {
         match self.state {
             State::Initial(_) => "initial",
@@ -125,11 +151,19 @@ impl NativeReadSession {
             State::Closed => "closed",
         }
     }
+    /// Transition the session to `"closed"`, dropping session ciphers and
+    /// wiping the trade signing key and buffered trade results.
     pub fn close(&mut self) {
         self.state = State::Closed;
         self.trade_key = None;
         self.trade_results.clear();
     }
+    /// Produce the encrypted command 0 hello frame and advance from
+    /// `"initial"` to `"hello"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if called out of order.
     pub fn hello(&mut self, nonce: u8, random: u32) -> Result<Frame> {
         self.transition(|this, state| {
             let State::Initial(mut handshake) = state else {
@@ -139,6 +173,13 @@ impl NativeReadSession {
             Ok((State::Hello(handshake), frame))
         })
     }
+    /// Produce the encrypted command 1 authentication frame and advance from
+    /// `"challenge"` to `"auth"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if called out of
+    /// order, if `challenge` is not 16 bytes, or if `otp` exceeds 16 KiB.
     pub fn auth(&mut self, challenge: &[u8], nonce: u16, otp: Option<&str>) -> Result<Frame> {
         self.transition(|this, state| {
             let State::Challenge(mut handshake) = state else {
@@ -154,6 +195,15 @@ impl NativeReadSession {
             Ok((State::Auth(handshake), frame))
         })
     }
+    /// Compute challenge answers from the profile, produce the encrypted
+    /// command 12 synchronization frame, and advance from `"authenticated"` to
+    /// `"sync"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if called out of
+    /// order, if `unix_seconds` is negative, or if profile challenge answers
+    /// or session cipher initialization fail.
     pub fn sync(&mut self, unix_seconds: i64) -> Result<Frame> {
         self.transition(|this, state| {
             let State::Authenticated(mut handshake) = state else {
@@ -191,6 +241,19 @@ impl NativeReadSession {
             ))
         })
     }
+    /// Consume one inbound wire [`Frame`], decrypting, decompressing,
+    /// reassembling, and advancing the session state machine.
+    ///
+    /// Returns `Ok(Some(message))` when a complete post-synchronization
+    /// [`Message`] is assembled in the `"ready"` phase, or `Ok(None)` for
+    /// handshake/sync progress, empty keepalive frames, or incomplete fragments.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session on invalid flags or
+    /// payload bounds, unexpected commands or sequences, authentication or
+    /// certificate-required rejections, decompression or size-limit errors, or
+    /// malformed account, book, or quote payloads.
     pub fn accept(&mut self, frame: &Frame) -> Result<Option<Message>> {
         self.transition(|this, state| {
             if frame.payload.len() > MAX_PAYLOAD || frame.flags & !(FINAL | COMPRESSED) != 0 {
@@ -391,6 +454,14 @@ impl NativeReadSession {
             }
         })
     }
+    /// Encrypt a read-only session request (`command` in `{10, 51, 52, 101,
+    /// 102, 105}`) once synchronized.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if not `"ready"`, if
+    /// `command` is not an allowed read command, or if `payload` exceeds
+    /// [`MAX_PAYLOAD`].
     pub fn read(&mut self, command: u8, payload: &[u8]) -> Result<Frame> {
         self.transition(|this, state| {
             let State::Ready {
@@ -430,10 +501,17 @@ impl NativeReadSession {
     /// Build, sign and encrypt one trade request (command 108).
     ///
     /// `command_json` is a JSON trade command. A refusal (an error
-    /// starting "refused <code>: ") means no frame was produced, so nothing
+    /// starting "refused `<code>`: ") means no frame was produced, so nothing
     /// can have been sent. A returned frame must be written at most once; the
     /// request ID is spent here, so the same ID is never framed twice.
     /// Results arrive later through `take_trade_results`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `command_json` is invalid, `request_id`
+    /// was already used, the session is not `"ready"` or is read-only, no
+    /// trade signing key is present, or command validation refuses the order.
+    /// Pre-framing refusals keep the session in `"ready"`.
     pub fn trade(
         &mut self,
         request_id: i32,
@@ -531,6 +609,13 @@ impl NativeReadSession {
     pub fn take_trade_results(&mut self) -> Vec<crate::records::TradeResult> {
         std::mem::take(&mut self.trade_results)
     }
+    /// Serialize the baseline synchronized snapshot captured on entering
+    /// `"ready"` to JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if not `"ready"` or
+    /// if serialization fails.
     pub fn initial_snapshot_json(&mut self) -> Result<String> {
         self.transition(|this, state| {
             let State::Ready {
@@ -551,6 +636,12 @@ impl NativeReadSession {
             Ok((state, projection))
         })
     }
+    /// Serialize the live observed order, position, and symbol book to JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if not `"ready"` or
+    /// if serialization fails.
     pub fn live_book_json(&mut self) -> Result<String> {
         self.transition(|_, state| {
             let State::Ready { ref observed, .. } = state else {
@@ -560,6 +651,12 @@ impl NativeReadSession {
             Ok((state, projection))
         })
     }
+    /// Serialize the latest observed bid/ask quote prices to JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if not `"ready"` or
+    /// if serialization fails.
     pub fn quote_prices_json(&mut self) -> Result<String> {
         self.transition(|_, state| {
             let State::Ready { ref prices, .. } = state else {
@@ -569,6 +666,13 @@ impl NativeReadSession {
             Ok((state, projection))
         })
     }
+    /// Serialize the current account balance, credit, leverage, trade flags,
+    /// and read-only status to JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] and closes the session if not `"ready"` or
+    /// if profile validation fails.
     pub fn account_json(&mut self) -> Result<String> {
         self.transition(|this, state| {
             let State::Ready { ref account, read_only, .. } = state else { return Err(error("native account not synchronized")); };

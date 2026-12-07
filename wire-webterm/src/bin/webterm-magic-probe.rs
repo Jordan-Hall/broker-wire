@@ -6,7 +6,9 @@
 //! know from the bridge (`MAGIC=` in the environment). One offset will match on
 //! every record — that is the field.
 //!
-//!     WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. MAGIC=770077 webterm-magic-probe
+//! ```sh
+//! WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. MAGIC=770077 webterm-magic-probe
+//! ```
 
 use broker_wire_webterm::Client;
 use broker_wire_webterm::parse::pos_size;

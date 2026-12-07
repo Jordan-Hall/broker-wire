@@ -9,18 +9,25 @@
 use crate::message::*;
 use crate::protobuf::{self, Writer};
 
-// ProtoOAOrderType
+/// Market order type (`ProtoOAOrderType`).
 pub const OT_MARKET: u64 = 1;
+/// Limit order type.
 pub const OT_LIMIT: u64 = 2;
+/// Stop order type.
 pub const OT_STOP: u64 = 3;
+/// Stop-limit order type.
 pub const OT_STOP_LIMIT: u64 = 6;
-// ProtoOATradeSide
+/// Buy side (`ProtoOATradeSide`).
 pub const SIDE_BUY: u64 = 1;
+/// Sell side.
 pub const SIDE_SELL: u64 = 2;
-// ProtoOATimeInForce
+/// Good-till-date time in force (`ProtoOATimeInForce`).
 pub const TIF_GTD: u64 = 1;
+/// Good-till-cancelled time in force.
 pub const TIF_GTC: u64 = 2;
+/// Immediate-or-cancel time in force.
 pub const TIF_IOC: u64 = 3;
+/// Fill-or-kill time in force.
 pub const TIF_FOK: u64 = 4;
 
 /// ApplicationAuthReq (2100): clientId(1), clientSecret(2).
@@ -37,16 +44,29 @@ pub fn account_auth(ctid_trader_account_id: i64, access_token: &str) -> ProtoMes
     ProtoMessage::new(ACCOUNT_AUTH_REQ, w.finish())
 }
 
+/// Parameters of a `NewOrderReq`.
+///
+/// Use the `OT_*`, `SIDE_*` and `TIF_*` constants for the numeric fields.
 #[derive(Debug, Clone)]
 pub struct NewOrder {
+    /// Trading account the order is for. [`crate::OpenApiClient::new_order`]
+    /// overwrites this with the client's own account ID.
     pub ctid_trader_account_id: i64,
+    /// Broker symbol ID.
     pub symbol_id: i64,
-    pub order_type: u64, // OT_*
-    pub side: u64,       // SIDE_*
-    pub volume: i64,     // broker volume units
+    /// Order type: one of the `OT_*` constants.
+    pub order_type: u64,
+    /// Trade side: [`SIDE_BUY`] or [`SIDE_SELL`].
+    pub side: u64,
+    /// Volume in broker volume units (not lots).
+    pub volume: i64,
+    /// Limit price, written only when set.
     pub limit_price: Option<f64>,
+    /// Stop price, written only when set.
     pub stop_price: Option<f64>,
-    pub tif: u64, // TIF_*
+    /// Time in force: one of the `TIF_*` constants.
+    pub tif: u64,
+    /// Caller's own label. It is not written into the encoded request.
     pub label: Option<String>,
 }
 
@@ -131,10 +151,15 @@ pub fn close_position(ctid: i64, position_id: i64, volume: i64) -> ProtoMessage 
 /// sub-messages that callers can parse from the payload as needed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecutionEvent {
-    pub execution_type: Option<u64>, // field 2 (ProtoOAExecutionType)
+    /// `ProtoOAExecutionType` (field 2), when present.
+    pub execution_type: Option<u64>,
 }
 
 impl ExecutionEvent {
+    /// Parse an `ExecutionEvent` envelope.
+    ///
+    /// Returns `None` when the payload type is not [`EXECUTION_EVENT`] or the
+    /// payload is not valid protobuf.
     pub fn parse(pm: &ProtoMessage) -> Option<ExecutionEvent> {
         if pm.payload_type != EXECUTION_EVENT {
             return None;

@@ -1,3 +1,7 @@
+//! Decode a tick-history file and write the normalized ticks as JSON.
+//!
+//! Usage: `cargo run -p broker-wire-codec --example decode_ticks -- <input> <output>`
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = std::env::args().nth(1).ok_or("provide input")?;
     let output = std::env::args().nth(2).ok_or("provide output")?;

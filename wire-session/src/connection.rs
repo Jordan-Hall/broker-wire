@@ -7,12 +7,18 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
+/// Default per-operation socket read and write timeout (20 seconds).
 pub const IO_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The most the account synchronization may take while bytes keep arriving.
 pub const SYNC_LIMIT: Duration = Duration::from_secs(150);
 const MAX_PAYLOAD: usize = 4 * 1024 * 1024;
 
+/// Framed blocking TCP connection with bounded payload parsing and per-read
+/// timeouts.
+///
+/// Its `Debug` output reports only the peer address (if available), queued
+/// frame count, and sequence counter.
 pub struct Connection {
     socket: TcpStream,
     parser: FrameParser,
@@ -22,7 +28,24 @@ pub struct Connection {
     last_read_timeout: Option<Duration>,
 }
 
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("peer_addr", &self.socket.peer_addr().ok())
+            .field("pending_frames", &self.pending.len())
+            .field("sequence", &self.sequence)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Connection {
+    /// Resolve `address` and open a TCP connection with `TCP_NODELAY` and
+    /// [`IO_TIMEOUT`] read/write timeouts.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if resolution produces no addresses,
+    /// connecting fails or times out, or configuring socket options fails.
     pub fn connect(address: impl ToSocketAddrs) -> Result<Self> {
         broker_wire_codec::ensure_live_allowed();
         let targets = address
@@ -66,6 +89,11 @@ impl Connection {
         Err(last_error)
     }
 
+    /// Return the remote socket address of the connected peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if querying the socket peer address fails.
     pub fn peer_addr(&self) -> Result<SocketAddr> {
         self.socket
             .peer_addr()
@@ -78,6 +106,11 @@ impl Connection {
         current
     }
 
+    /// Serialize and write a complete [`Frame`] to the TCP stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] on a socket write error.
     pub fn send(&mut self, frame: &Frame) -> Result<()> {
         let total = HEADER_LEN + frame.payload.len();
         if total <= 256 {
@@ -97,6 +130,13 @@ impl Connection {
         }
     }
 
+    /// Read and return the next complete [`Frame`], waiting at most
+    /// [`IO_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if the timeout expires, the peer closes the
+    /// connection, a socket I/O error occurs, or frame parsing fails.
     pub fn next_frame(&mut self) -> Result<Frame> {
         self.frame_before(Instant::now() + IO_TIMEOUT)
     }

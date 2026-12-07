@@ -15,44 +15,75 @@
 
 use crate::error::{ProtocolError, Result};
 
+/// Size in bytes of the fixed frame header (`<B i H H>`).
 pub const HEADER_LEN: usize = 9;
 
-/// Payload flags carried in the header's final 16-bit field.
+/// Header flag bit 0 (`0x0001`): the payload is wrapped in the LZO1X size
+/// envelope handled by [`crate::compression`].
 pub const COMPRESSED: u16 = 0x0001;
+/// Header flag bit 1 (`0x0002`): this frame is the last fragment of its
+/// message. Fragments of one message share a sequence number.
 pub const FINAL: u16 = 0x0002;
 
-/// Maximum single-frame payload the parser will accept (matches the reference).
+/// Default maximum single-frame payload the parser accepts: 16 MiB.
 pub const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 
 /// A selection of command ids, named for readability. Unknown ids are preserved
 /// verbatim by the parser; this table is documentation, not a gate.
 pub mod command {
+    /// Hello (id 0): the first client request of the handshake.
     pub const HELLO: u8 = 0;
+    /// Authentication (id 1): the authentication request and its reply.
     pub const AUTH: u8 = 1;
+    /// Certificate continuation (id 2): signature and certificate sent when
+    /// the server requires a client certificate.
     pub const CERT_CONTINUATION: u8 = 2;
+    /// Ping (id 10): keep-alive.
     pub const PING: u8 = 10;
+    /// Account state (id 12): the synchronization request and stream.
     pub const ACCOUNT_STATE: u8 = 12;
+    /// Routing notification (id 32).
     pub const ROUTING_NOTIFICATION: u8 = 32;
+    /// Live ticks (id 50): bit-packed live quote records.
     pub const LIVE_TICKS: u8 = 50;
+    /// Market watch (id 51): market-watch snapshot quote records.
     pub const MARKET_WATCH: u8 = 51;
+    /// Market depth (id 52): depth-of-market records.
     pub const MARKET_DEPTH: u8 = 52;
+    /// Trade update (id 55): broker-pushed account, order and position changes.
     pub const TRADE_UPDATE: u8 = 55;
+    /// Trade history (id 101): order and deal history requests and replies.
     pub const TRADE_HISTORY: u8 = 101;
+    /// Quote history (id 102): bar and quote history requests and replies.
     pub const QUOTE_HISTORY: u8 = 102;
+    /// Symbols (id 105).
     pub const SYMBOLS: u8 = 105;
+    /// Password change (id 107).
     pub const PASSWORD_CHANGE: u8 = 107;
+    /// Trade request (id 108): the signed trade request record.
     pub const TRADE_REQUEST: u8 = 108;
 }
 
+/// One wire frame: a command id, a sequence number, flags and a payload.
+///
+/// The payload length is not stored; it is the length of `payload` and is
+/// written into the header by [`Frame::pack`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
+    /// Numeric command id (see the [`command`](mod@command) registry). Unknown ids are
+    /// preserved as-is.
     pub command: u8,
+    /// Per-message counter; fragments of one message share it.
     pub sequence: u16,
+    /// Header flags: a bit set of [`COMPRESSED`] and [`FINAL`].
     pub flags: u16,
+    /// Payload bytes exactly as carried on the wire (possibly enciphered or
+    /// compressed; this module does not interpret them).
     pub payload: Vec<u8>,
 }
 
 impl Frame {
+    /// Create a frame from its header fields and payload.
     pub fn new(command: u8, sequence: u16, flags: u16, payload: Vec<u8>) -> Self {
         Frame {
             command,
@@ -62,15 +93,20 @@ impl Frame {
         }
     }
 
+    /// Whether the [`FINAL`] flag is set.
     pub fn is_final(&self) -> bool {
         self.flags & FINAL != 0
     }
 
+    /// Whether the [`COMPRESSED`] flag is set.
     pub fn is_compressed(&self) -> bool {
         self.flags & COMPRESSED != 0
     }
 
-    /// Serialize header + payload exactly as the terminal transmits it.
+    /// Serialize the 9-byte header followed by the payload, in wire format.
+    ///
+    /// The payload length is written as a signed 32-bit integer, so payloads
+    /// of 2 GiB or more cannot be represented.
     pub fn pack(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_LEN + self.payload.len());
         out.push(self.command);
@@ -84,6 +120,10 @@ impl Frame {
 
 /// Incremental frame parser. Tolerates header and payload arriving across reads,
 /// and rejects a declared length that is negative or exceeds `max_payload`.
+///
+/// Bytes of an incomplete trailing frame are buffered until the rest arrives.
+/// Call [`FrameParser::finish`] at end of stream to confirm that no partial
+/// frame is left over.
 pub struct FrameParser {
     max_payload: usize,
     buffer: Vec<u8>,
@@ -95,7 +135,18 @@ impl Default for FrameParser {
     }
 }
 
+impl std::fmt::Debug for FrameParser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameParser")
+            .field("max_payload", &self.max_payload)
+            .field("buffered", &self.buffer.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl FrameParser {
+    /// Create a parser that rejects any frame declaring a payload longer than
+    /// `max_payload` bytes. [`FrameParser::default`] uses [`MAX_PAYLOAD`].
     pub fn new(max_payload: usize) -> Self {
         FrameParser {
             max_payload,
@@ -104,6 +155,14 @@ impl FrameParser {
     }
 
     /// Feed received bytes; return every complete frame now available.
+    ///
+    /// Data may split a frame anywhere; the unfinished remainder is buffered
+    /// for the next call.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when a header declares a negative payload
+    /// length or one larger than the parser's `max_payload`.
     pub fn feed(&mut self, data: &[u8]) -> Result<Vec<Frame>> {
         let mut frames = Vec::new();
         if self.buffer.is_empty() {
@@ -173,6 +232,11 @@ impl FrameParser {
     }
 
     /// Assert the stream ended on a frame boundary (no dangling partial frame).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when buffered bytes of an incomplete frame
+    /// remain.
     pub fn finish(&self) -> Result<()> {
         if !self.buffer.is_empty() {
             return Err(ProtocolError::new(format!(

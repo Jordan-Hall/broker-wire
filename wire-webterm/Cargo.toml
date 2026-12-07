@@ -9,10 +9,13 @@ documentation = "https://docs.rs/broker-wire-webterm"
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
-description = "Async WebSocket retail broker terminal client and browser codec"
+description = "broker-wire family: async MT5-compatible WebSocket gateway client and browser (wasm32) codec"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
+
+[lints]
+workspace = true
 
 [dependencies]
 aes = "0.8"
@@ -45,3 +48,7 @@ path = "src/bin/webterm-probe.rs"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -9,6 +9,13 @@ documentation = "https://docs.rs/broker-wire-fix"
 readme = "README.md"
 keywords = ["fix", "trading", "broker", "protocol", "finance"]
 categories.workspace = true
-description = "Zero-dependency FIX 4.4 / 5.0 SP2 / FIXT.1.1 protocol engine and framing library"
+description = "broker-wire family: zero-dependency FIX 4.4 / 5.0 SP2 / FIXT.1.1 protocol engine"
+
+[lints]
+workspace = true
 
 [dependencies]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

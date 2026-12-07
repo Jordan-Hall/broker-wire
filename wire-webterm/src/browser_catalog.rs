@@ -1,23 +1,45 @@
-//! Bounded symbol catalog decoding. Catalog precision is not a full trade specification.
+//! Bounded symbol catalog decoding for [`CMD_SYMBOLS`](crate::protocol::CMD_SYMBOLS) responses.
+//!
+//! Catalog precision is not a full trade specification; request
+//! [`CMD_SYMBOL_INFO`](crate::protocol::CMD_SYMBOL_INFO) through
+//! [`crate::browser_specs::SpecRead`] for contract and volume limits.
 use crate::browser_reads::fixed_text;
 use serde::Serialize;
 const MAX_SYMBOLS: usize = 5000;
 const MAX_BYTES: usize = 4 + MAX_SYMBOLS * crate::parse::SYMBOL_LIST_REC_SIZE;
 
+/// Summary entry for one instrument decoded from the gateway symbol catalog.
 #[derive(Debug, Serialize)]
 pub struct CatalogSymbol {
+    /// Non-empty unique instrument symbol name.
     pub name: String,
+    /// Unique numeric symbol identifier used in quote and specification commands.
     pub id: u32,
+    /// Number of decimal price places (`0..=12`).
     pub digits: u32,
+    /// Instrument margin calculation mode code.
     pub calc_mode: u32,
+    /// Price point size derived as `10^(-digits)`.
     pub point: f64,
+    /// Always `false` for entries decoded from the summary catalog.
     pub full_spec: bool,
 }
+/// Decoded [`CMD_SYMBOLS`](crate::protocol::CMD_SYMBOLS) catalog document.
 #[derive(Debug, Serialize)]
 pub struct SymbolCatalog {
+    /// Schema version of the serialized JSON document (currently `1`).
     pub schema_version: u8,
+    /// Decoded symbol summary entries.
     pub symbols: Vec<CatalogSymbol>,
 }
+/// Decodes an uncompressed symbol catalog consisting of a `u32` count and fixed-size [`SYMBOL_LIST_REC_SIZE`](crate::parse::SYMBOL_LIST_REC_SIZE)-byte records.
+///
+/// # Errors
+///
+/// Returns an error if `raw` is shorter than 4 bytes or exceeds the maximum
+/// catalog byte bound, if the symbol count exceeds 5,000 or does not match the
+/// exact payload length, if any symbol name is empty or fails text validation,
+/// if `digits` exceeds `12`, or if any symbol name or id is duplicated.
 pub fn raw_catalog(raw: &[u8]) -> Result<SymbolCatalog, String> {
     if raw.len() < 4 || raw.len() > MAX_BYTES {
         return Err("Invalid symbol catalog length".into());
@@ -54,6 +76,13 @@ pub fn raw_catalog(raw: &[u8]) -> Result<SymbolCatalog, String> {
         symbols,
     })
 }
+/// Decompresses a [`CMD_SYMBOLS`](crate::protocol::CMD_SYMBOLS) response body (accepting zlib or raw deflate after the 4-byte prefix) and decodes it with [`raw_catalog`].
+///
+/// # Errors
+///
+/// Returns an error if `body` is shorter than 5 bytes or exceeds the maximum
+/// byte bound, if decompression fails, exceeds the expanded size bound, or
+/// leaves trailing compressed bytes, or if [`raw_catalog`] rejects the payload.
 pub fn compressed_catalog(body: &[u8]) -> Result<SymbolCatalog, String> {
     if body.len() < 5 || body.len() > MAX_BYTES {
         return Err("Invalid compressed symbol catalog length".into());
@@ -75,6 +104,11 @@ pub fn compressed_catalog(body: &[u8]) -> Result<SymbolCatalog, String> {
     let raw = inflate(true).or_else(|_| inflate(false))?;
     raw_catalog(&raw)
 }
+/// Decompresses and decodes a [`CMD_SYMBOLS`](crate::protocol::CMD_SYMBOLS) catalog with [`compressed_catalog`] and serializes it as compact JSON.
+///
+/// # Errors
+///
+/// Returns an error if [`compressed_catalog`] fails or if JSON serialization fails.
 pub fn catalog_json(body: &[u8]) -> Result<String, String> {
     serde_json::to_string(&compressed_catalog(body)?)
         .map_err(|_| "Symbol catalog encoding failed".into())

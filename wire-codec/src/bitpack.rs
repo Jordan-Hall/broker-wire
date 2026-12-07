@@ -4,8 +4,8 @@
 //! `k`-bit unit digits (k=2) that sum to the number of 2-bit groups in the
 //! value, terminated by the first non-`sentinel` digit, followed by that many
 //! value bits. `strict_boundary` advances to the next byte boundary — and, when
-//! already aligned, still consumes a full padding byte. That looks like a defect
-//! and is not; it mirrors the observed consumer, so it is preserved exactly.
+//! already aligned, still consumes a full padding byte. This is part of the wire
+//! format and is preserved exactly.
 
 use crate::error::{ProtocolError, Result};
 
@@ -13,14 +13,31 @@ fn bitlen(v: u128) -> u32 {
     128 - v.leading_zeros()
 }
 
+/// An LSB-first bit reader over a byte slice, with packed-integer decoding.
+///
+/// Reads never go past `limit` bits; a read that would is rejected with a
+/// truncation error and leaves the position unchanged.
 pub struct BitReader<'a> {
     data: &'a [u8],
     limit: usize,
+    /// Current read position, in bits from the start of the data.
     pub position: usize,
+    /// Width in bits of one unit digit in packed integers (1 to 8; 2 on the
+    /// wire).
     pub k: usize,
 }
 
+impl std::fmt::Debug for BitReader<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitReader")
+            .field("position", &self.position)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> BitReader<'a> {
+    /// Read all of `data` from bit 0 with the wire digit width `k = 2`.
     pub fn new(data: &'a [u8]) -> Self {
         BitReader {
             data,
@@ -29,6 +46,10 @@ impl<'a> BitReader<'a> {
             k: 2,
         }
     }
+    /// Like [`BitReader::new`], but start reading at bit `position`.
+    ///
+    /// The position is not checked here; a position past the end makes the
+    /// first read fail.
     pub fn with_position(data: &'a [u8], position: usize) -> Self {
         BitReader {
             data,
@@ -38,6 +59,12 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Read at most the first `limit` bits of `data` with digit width `k`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `limit` exceeds the number of bits in
+    /// `data`, or when `k` is outside `1..=8`.
     pub fn with_limit(data: &'a [u8], limit: usize, k: usize) -> Result<Self> {
         if limit > data.len() * 8 || !(1..=8).contains(&k) {
             return Err(ProtocolError::new("invalid packed stream bounds"));
@@ -50,6 +77,13 @@ impl<'a> BitReader<'a> {
         })
     }
 
+    /// Read `count` bits (at most 64), least-significant bit first, and
+    /// advance the position. Reading zero bits returns `0`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `count` is greater than 64 or fewer
+    /// than `count` bits remain before the limit.
     #[inline]
     pub fn bits(&mut self, count: usize) -> Result<u64> {
         if count > 64 || self.position.saturating_add(count) > self.limit {
@@ -87,8 +121,8 @@ impl<'a> BitReader<'a> {
         Ok(value)
     }
 
-    /// Read a packed integer of the given storage `width`. When `signed`, the
-    /// top storage bit is interpreted as a sign bit.
+    /// Read the run of unit digits and return how many value bits follow
+    /// (twice the digit sum), rejecting a length larger than `width`.
     fn prefix(&mut self, width: usize) -> Result<usize> {
         if !(1..=8).contains(&self.k) || !matches!(width, 8 | 16 | 32 | 64) {
             return Err(ProtocolError::new("unsupported packed width"));
@@ -108,6 +142,15 @@ impl<'a> BitReader<'a> {
         Ok(2 * units as usize)
     }
 
+    /// Read a sign-magnitude packed integer for a `width`-bit storage type:
+    /// the unit-digit prefix, one sign bit (set means negative), then the
+    /// magnitude bits.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `width` is not 8, 16, 32 or 64, when
+    /// the digit width `k` is outside `1..=8`, when the encoded length exceeds
+    /// `width` bits, or when the data is truncated.
     pub fn signed_magnitude(&mut self, width: usize) -> Result<i128> {
         let length = self.prefix(width)?;
         let negative = self.bits(1)? != 0;
@@ -115,6 +158,17 @@ impl<'a> BitReader<'a> {
         Ok(if negative { -value } else { value })
     }
 
+    /// Read a packed integer for a `width`-bit storage type: the unit-digit
+    /// prefix followed by the value bits (there is no separate sign bit).
+    ///
+    /// When `signed`, the value is read as a two's-complement number of
+    /// `width` bits, so a set top storage bit makes it negative.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `width` is not 8, 16, 32 or 64, when
+    /// the digit width `k` is outside `1..=8`, when the encoded length exceeds
+    /// `width` bits, or when the data is truncated.
     pub fn packed(&mut self, width: usize, signed: bool) -> Result<i128> {
         let length = self.prefix(width)?;
         let value = self.bits(length)? as u128;
@@ -126,7 +180,11 @@ impl<'a> BitReader<'a> {
     }
 
     /// Consume to the next byte boundary (a full byte when already aligned),
-    /// returning the number of padding bits and their value.
+    /// returning the number of padding bits (1 to 8) and their value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when the padding extends past the limit.
     pub fn strict_boundary(&mut self) -> Result<(usize, u64)> {
         let end = 8 * (self.position / 8 + 1);
         let count = end - self.position;
@@ -135,14 +193,26 @@ impl<'a> BitReader<'a> {
     }
 }
 
-#[derive(Default)]
+/// An LSB-first bit writer, the inverse of [`BitReader`].
+///
+/// Bits are ORed into [`BitWriter::data`], which grows as needed; the last
+/// byte is zero-padded in its unused high bits.
+///
+/// `BitWriter::default()` leaves `k` at 0, which is not a valid digit width for
+/// packed integers; use [`BitWriter::new`] to get the wire width of 2.
+#[derive(Debug, Default)]
 pub struct BitWriter {
+    /// The bytes written so far.
     pub data: Vec<u8>,
+    /// Current write position, in bits from the start of `data`.
     pub position: usize,
+    /// Width in bits of one unit digit in packed integers (1 to 8; 2 on the
+    /// wire).
     pub k: usize,
 }
 
 impl BitWriter {
+    /// Create an empty writer with the wire digit width `k = 2`.
     pub fn new() -> Self {
         BitWriter {
             data: Vec::new(),
@@ -151,6 +221,11 @@ impl BitWriter {
         }
     }
 
+    /// Append the low `count` bits of `value`, least-significant bit first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `value` needs more than `count` bits.
     pub fn bits(&mut self, value: u128, count: usize) -> Result<()> {
         if bitlen(value) as usize > count {
             return Err(ProtocolError::new("value does not fit bit field"));
@@ -178,7 +253,16 @@ impl BitWriter {
         Ok(())
     }
 
-    /// Write a packed integer into `width` storage bits.
+    /// Write a packed integer for a `width`-bit storage type: the unit-digit
+    /// prefix followed by the value bits.
+    ///
+    /// Accepts `-(2^(width-1)) <= value < 2^width`; negative values are written
+    /// as `width`-bit two's complement. `width` is expected to be 8, 16, 32 or
+    /// 64 and is not otherwise validated.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `value` is outside the accepted range.
     pub fn packed(&mut self, value: i128, width: usize) -> Result<()> {
         let lo = -(1i128 << (width - 1));
         let hi = 1i128 << width;
@@ -198,6 +282,15 @@ impl BitWriter {
         Ok(())
     }
 
+    /// Write a sign-magnitude packed integer for a `width`-bit storage type:
+    /// the unit-digit prefix, one sign bit (set means negative), then the
+    /// magnitude bits.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `width` is not 8, 16, 32 or 64, when
+    /// the magnitude of `value` does not fit in `width` bits, or when the digit
+    /// width `k` is outside `1..=8`.
     pub fn signed_magnitude(&mut self, value: i128, width: usize) -> Result<()> {
         if !matches!(width, 8 | 16 | 32 | 64)
             || value.unsigned_abs() >= (1u128 << width)
@@ -218,6 +311,8 @@ impl BitWriter {
         self.bits(magnitude, length)
     }
 
+    /// Write zero padding up to the next byte boundary (a full zero byte when
+    /// already aligned), mirroring [`BitReader::strict_boundary`].
     pub fn strict_boundary(&mut self) -> Result<()> {
         let count = 8 * (self.position / 8 + 1) - self.position;
         self.bits(0, count)

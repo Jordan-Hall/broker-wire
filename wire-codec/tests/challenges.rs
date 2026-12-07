@@ -1,4 +1,9 @@
+//! Challenge interpreter checked against synthetic reference vectors.
+
 use broker_wire_codec::challenge::{Version, solve};
+
+#[path = "common/hexutil.rs"]
+mod hexutil;
 
 #[test]
 fn synthetic_programs_match_build_6182_reference_results() {
@@ -14,7 +19,7 @@ fn synthetic_programs_match_build_6182_reference_results() {
             other => panic!("unexpected version {other}"),
         };
         let seed = u64::from_str_radix(fields[1], 16).unwrap();
-        let program = broker_wire_codec::hexutil::decode(fields[2]);
+        let program = hexutil::decode(fields[2]);
         let expected = u64::from_str_radix(fields[3], 16).unwrap();
         assert_eq!(
             solve(version, &program, seed).unwrap(),

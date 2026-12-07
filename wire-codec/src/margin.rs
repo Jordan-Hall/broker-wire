@@ -5,15 +5,22 @@ use crate::{
     records::Symbol,
 };
 
-/// Group margin flag verified by toggling SYMBOL_MARGIN_HEDGED_USE_LEG in
-/// otherwise identical custom symbols in terminal build 6182.
+/// Symbol margin-flag bit (value 4) selecting the larger-leg hedging method:
+/// the hedged margin is the larger of the two legs' margins rather than a
+/// covered/uncovered split. Any other flag bit is unsupported here.
 pub const HEDGED_LARGER_LEG: u32 = 4;
 
+/// A position or pending order entering a margin calculation.
 #[derive(Debug, Clone, Copy)]
 pub struct Exposure {
+    /// Order type index: 0 buy and 1 sell for a position, 2-7 for the pending
+    /// order types.
     pub kind: usize,
+    /// Volume in wire units of 1e-8 lot.
     pub volume_units: u64,
+    /// Price used for the margin calculation. Must be positive.
     pub price: f64,
+    /// Rate converting the margin to the account currency. Must be positive.
     pub conversion: f64,
 }
 
@@ -51,6 +58,12 @@ fn amount(
 
 /// Unconverted margin for an order or an existing position. Maintenance rates
 /// are separate from opening rates, including when the fixed amount is unchanged.
+///
+/// `lots` is the volume in lots, `kind` indexes the symbol's margin-rate tables
+/// (0 buy, 1 sell, 2-7 pending), and `maintenance` selects maintenance instead
+/// of opening terms. Returns `None` when the symbol's margin terms are
+/// unsupported or malformed, an input is invalid, `kind` is out of range, or the
+/// result is not a finite non-negative number.
 pub fn order_margin(
     s: &Symbol,
     lots: f64,
@@ -145,6 +158,14 @@ fn unsupported() -> ProtocolError {
 /// Both documented retail hedging methods, including nonzero pending margins.
 /// Floating tiers, exchange portfolios and spread discounts require other terms.
 /// Return an unrounded value; account currency rounding follows aggregation.
+///
+/// # Errors
+///
+/// Returns an error if the symbol's margin terms are unsupported (an unknown
+/// flag bit, a negative or non-finite fixed margin, or a calculation mode this
+/// module does not cover), an exposure has a non-positive price or conversion or
+/// an out-of-range kind (positions must be 0 or 1, orders 2-7), the volume sums
+/// overflow, or the total is not a finite non-negative number.
 pub fn hedging_margin(
     s: &Symbol,
     leverage: i32,

@@ -1,19 +1,34 @@
-//! Strict browser read DTOs. Observed data does not establish execution authority.
+//! Strict browser read DTOs for [`CMD_ACCOUNT`](crate::protocol::CMD_ACCOUNT) account frames.
+//!
+//! Observed data does not establish execution authority.
 use serde::Serialize;
 
+/// Decoded [`CMD_ACCOUNT`](crate::protocol::CMD_ACCOUNT) snapshot with caller-supplied session context.
 #[derive(Debug, Serialize)]
 pub struct AccountRead {
+    /// Schema version of the serialized JSON document (currently `1`).
     pub schema_version: u8,
+    /// Caller-supplied canonical decimal account login number.
     pub login: String,
+    /// Caller-supplied configured server name.
     pub configured_server: String,
+    /// Non-empty server name reported inside the gateway account frame.
     pub observed_server: String,
+    /// Account balance.
     pub balance: f64,
+    /// Raw equity reported by the gateway frame (preserved as-is, including `0.0`).
     pub reported_equity: f64,
+    /// Non-empty account deposit currency code.
     pub currency: String,
+    /// Account leverage denominator (for example `100` for 1:100).
     pub leverage: u16,
+    /// Server-clock offset from UTC in seconds (within `-50_400..=50_400`).
     pub timezone_shift_seconds: i32,
+    /// Raw daylight-saving mode byte reported by the server.
     pub daylight_mode: u8,
+    /// Freshness marker (`"not-established"`).
     pub freshness: &'static str,
+    /// Book-completeness marker (`"unknown"`).
     pub book_completeness: &'static str,
 }
 
@@ -32,6 +47,16 @@ pub(crate) fn fixed_text(bytes: &[u8]) -> Result<String, String> {
     Ok(text)
 }
 
+/// Decodes a [`CMD_ACCOUNT`](crate::protocol::CMD_ACCOUNT) response body together with the caller's `login` and `configured_server`.
+///
+/// # Errors
+///
+/// Returns an error if `body` is shorter than 744 bytes or larger than 1 MiB,
+/// if `login` is not a canonical positive `u64` decimal string, if
+/// `configured_server` is empty, longer than 256 bytes, or contains control
+/// characters, if `balance` or `reported_equity` is non-finite, if `currency`
+/// or `observed_server` is empty or contains invalid UTF-16 or control
+/// characters, or if `timezone_shift_seconds` falls outside `-50_400..=50_400`.
 pub fn account_read(
     body: &[u8],
     login: &str,
@@ -81,6 +106,11 @@ pub fn account_read(
     })
 }
 
+/// Decodes a [`CMD_ACCOUNT`](crate::protocol::CMD_ACCOUNT) frame with [`account_read`] and serializes it as compact JSON.
+///
+/// # Errors
+///
+/// Returns an error if [`account_read`] rejects the input or if JSON serialization fails.
 pub fn account_read_json(body: &[u8], login: &str, server: &str) -> Result<String, String> {
     serde_json::to_string(&account_read(body, login, server)?)
         .map_err(|_| "Account read encoding failed".into())

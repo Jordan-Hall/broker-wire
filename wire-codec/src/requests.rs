@@ -1,7 +1,7 @@
 //! Client-originated command requests that carry fixed structures: trade
 //! history (command 101), password change (command 107 subtype 12) and tick
 //! history (command 105 subtype 14). Each is session-encoded and uncompressed
-//! in the covered path; this module builds the plaintext bodies.
+//! in the supported path; this module builds the plaintext bodies.
 
 use crate::crypto::password_hash;
 use crate::error::{ProtocolError, Result};
@@ -16,6 +16,9 @@ fn utf16_field(s: &str, size: usize) -> Vec<u8> {
 
 /// Trade-history request (command 101). Subtype 32 requests orders, 33 deals.
 /// This builds the no-cache form (21 bytes, cache count zero).
+///
+/// `from_time` and `to_time` are written as little-endian i64 values; the
+/// subtype byte is written as given, without validation.
 pub fn make_trade_history_request(subtype: u8, from_time: i64, to_time: i64) -> Vec<u8> {
     let mut out = vec![subtype];
     out.extend_from_slice(&from_time.to_le_bytes());
@@ -34,6 +37,10 @@ pub fn make_password_change(login: u64, new_password: &str, is_investor: bool) -
 }
 
 /// The fixed 499-byte request descriptor embedded in a tick-history request.
+///
+/// It holds the symbol as 64 bytes of null-padded UTF-16LE (the symbol is
+/// truncated to 32 UTF-16 units), the date `token` twice, a few constant
+/// fields, and 400 trailing zero bytes. No validation is performed here.
 pub fn request_descriptor_499(symbol: &str, token: u16) -> Vec<u8> {
     let mut d = Vec::with_capacity(499);
     d.extend_from_slice(&499u16.to_le_bytes()); // 0
@@ -54,6 +61,10 @@ pub fn request_descriptor_499(symbol: &str, token: u16) -> Vec<u8> {
 }
 
 /// Tick-history request (command 105 subtype 14), no-cache form (574 bytes).
+///
+/// # Errors
+///
+/// Same as [`make_cached_tick_history_request`] with an empty cache.
 pub fn make_tick_history_request(
     symbol: &str,
     year: i32,
@@ -64,6 +75,21 @@ pub fn make_tick_history_request(
     make_cached_tick_history_request(symbol, year, month, day, request_parameter, &[])
 }
 
+/// Tick-history request (command 105 subtype 14) that also lists already-held
+/// cache windows, so the server can skip data the caller has.
+///
+/// Layout: subtype byte `14`, symbol (64 bytes UTF-16LE, null padded), date
+/// token (u16), `request_parameter` (u32), cache count (u32), one 24-byte
+/// entry per cache window (`date`, 2 zero bytes, `time`, `size`, 4 zero
+/// bytes, `flags`, 2 zero bytes, `crc`), then the 499-byte descriptor from
+/// [`request_descriptor_499`]. All integers are little-endian. Cache values
+/// are replayed as given.
+///
+/// # Errors
+///
+/// Returns an error if `symbol` is empty, longer than 31 UTF-16 units,
+/// contains a NUL, if `cache` has more than 4096 entries, or if the date is
+/// rejected by [`date_token`].
 pub fn make_cached_tick_history_request(
     symbol: &str,
     year: i32,

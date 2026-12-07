@@ -1,0 +1,62 @@
+# release-plz: automated releases for the broker-wire workspace.
+# Docs: https://release-plz.dev/docs/config
+#
+# Flow:
+#   1. PRs merge into `master` (Conventional Commit titles).
+#   2. release-plz opens/updates ONE "release" PR: bumps the shared version and
+#      writes CHANGELOG.md from the commits since the last release.
+#   3. Merging that PR publishes all six crates to crates.io, tags `vX.Y.Z`
+#      and creates the GitHub release.
+
+[workspace]
+# One changelog for the whole workspace.
+changelog_path = "./CHANGELOG.md"
+changelog_update = false
+# Only the umbrella crate tags and creates GitHub releases (see below).
+git_tag_enable = false
+git_release_enable = false
+# Refuse to publish if the working tree is dirty or semver is broken.
+allow_dirty = false
+semver_check = true
+dependencies_update = false
+# Conventional Commits drive the version bump and the changelog groups.
+pr_labels = ["release"]
+pr_name = "chore: release v{{ version }}"
+
+# All six crates share one version number and release together.
+[[package]]
+name = "broker-wire"
+version_group = "broker-wire"
+changelog_update = true
+changelog_include = [
+    "broker-wire-codec",
+    "broker-wire-session",
+    "broker-wire-webterm",
+    "broker-wire-fix",
+    "broker-wire-openapi",
+]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_name = "v{{ version }}"
+git_release_type = "auto"
+
+[[package]]
+name = "broker-wire-codec"
+version_group = "broker-wire"
+
+[[package]]
+name = "broker-wire-session"
+version_group = "broker-wire"
+
+[[package]]
+name = "broker-wire-webterm"
+version_group = "broker-wire"
+
+[[package]]
+name = "broker-wire-fix"
+version_group = "broker-wire"
+
+[[package]]
+name = "broker-wire-openapi"
+version_group = "broker-wire"

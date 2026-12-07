@@ -21,14 +21,19 @@ const UPDATE_PREFIX: usize = 216;
 /// The identified numbers from an account record. Opaque fields are not carried.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AccountState {
+    /// Account login number (record offset 0).
     pub login: u64,
-    /// Realised money in the account.
+    /// Realised money in the account, in account currency (offset 1836).
     pub balance: f64,
+    /// Credit granted to the account, in account currency (offset 1844).
     pub credit: f64,
-    /// Unclassified ledger figure. Observed negative values prove this is not
-    /// used margin; applications must not derive free margin from it.
+    /// Unclassified ledger figure (offset 1928). It can be negative, so it is
+    /// not used margin; applications must not derive free margin from it.
     pub blocked: f64,
+    /// Account leverage (offset 2020), for example `100` for 1:100.
     pub leverage: i32,
+    /// Trade permission flags (offset 456); see [`AccountState::is_read_only`]
+    /// for the one bit interpreted here.
     pub trade_flags: i32,
 }
 
@@ -60,6 +65,12 @@ fn u64_at(rec: &[u8], off: usize) -> u64 {
 
 /// Read one account record. Rejects anything shorter than the fixed size rather
 /// than reading a field off the end.
+///
+/// Bytes beyond [`ACCOUNT_REC_SIZE`] are ignored.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] when `rec` is shorter than [`ACCOUNT_REC_SIZE`].
 pub fn parse_account_rec(rec: &[u8]) -> Result<AccountState> {
     if rec.len() < ACCOUNT_REC_SIZE {
         return Err(ProtocolError::new(format!(
@@ -80,6 +91,12 @@ pub fn parse_account_rec(rec: &[u8]) -> Result<AccountState> {
 /// Parse a command-55 subtype-19 body: `u8 subtype(19) || i32 count`, then
 /// `count` records of `216 + 2996` bytes, the account record following the
 /// prefix. Returns one `AccountState` per record.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] when the body is shorter than five bytes, the
+/// subtype is not 19, the count is negative, the size computation overflows, or
+/// the body is too short for the declared number of records.
 pub fn parse_account_update_19(body: &[u8]) -> Result<Vec<AccountState>> {
     if body.len() < 5 {
         return Err(ProtocolError::new(

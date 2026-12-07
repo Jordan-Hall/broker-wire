@@ -1,7 +1,22 @@
 //! Transport-independent authentication and encrypted read commands.
+//!
+//! [`WireSession`] is a sans-IO state machine for the web gateway handshake:
+//! it never opens a socket. The host sends the bytes it returns and feeds the
+//! gateway's replies back in, so the same code serves native and browser
+//! (`wasm32`) hosts. The sequence is
+//! [`auth_request`](WireSession::auth_request),
+//! [`accept_auth`](WireSession::accept_auth),
+//! [`login_request`](WireSession::login_request),
+//! [`accept_login`](WireSession::accept_login); after that
+//! [`encode_read`](WireSession::encode_read), [`encode_trade`](WireSession::encode_trade)
+//! and [`decode`](WireSession::decode) use the negotiated session key.
+//!
+//! Any failed step leaves the session closed, so a refused or corrupt
+//! handshake cannot be retried on the same value.
 
 use crate::crypto::{STATIC_KEY, aes_decrypt, aes_encrypt};
 use crate::protocol::*;
+use std::fmt;
 use zeroize::Zeroizing;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -15,6 +30,11 @@ enum Phase {
     Closed,
 }
 
+/// Sans-IO handshake and framing state machine for one gateway connection.
+///
+/// Create it with [`Default`], then drive it through the handshake methods in
+/// order. The session key is held in zeroizing memory and never printed by
+/// the [`Debug`](std::fmt::Debug) implementation.
 pub struct WireSession {
     phase: Phase,
 }
@@ -27,6 +47,15 @@ impl Default for WireSession {
     }
 }
 
+/// Decodes one binary gateway message with the given AES key.
+///
+/// Skips the 8-byte wire header, decrypts the remainder and splits the
+/// plaintext into a [`Frame`]. The decrypted bytes are zeroized on return.
+///
+/// # Errors
+///
+/// Returns a message if `raw` is larger than 16 MiB, has no ciphertext after
+/// the header, fails to decrypt, or does not contain a valid response header.
 pub fn decode_wire(raw: &[u8], key: &[u8]) -> Result<Frame, String> {
     if raw.len() > MAX_FRAME {
         return Err("binary response exceeds maximum size".into());
@@ -39,6 +68,13 @@ pub fn decode_wire(raw: &[u8], key: &[u8]) -> Result<Frame, String> {
     parse_response(&plaintext).ok_or_else(|| "malformed response header".into())
 }
 
+/// Decodes a handshake reply and checks it is the expected, successful one.
+///
+/// # Errors
+///
+/// Returns a message on any [`decode_wire`] failure, if the reply's command id
+/// is not `command`, or if its result code is non-zero. The error text never
+/// includes the response body.
 pub fn handshake_frame(raw: &[u8], key: &[u8], command: u16) -> Result<Frame, String> {
     let frame = decode_wire(raw, key)?;
     if frame.cmd_id != command {
@@ -61,11 +97,27 @@ fn encrypted_command(key: &[u8], command: u16, body: &[u8]) -> Result<Vec<u8>, S
     Ok(pack_wire(&aes_encrypt(key, &plaintext)?))
 }
 
+impl fmt::Debug for WireSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WireSession").finish_non_exhaustive()
+    }
+}
+
 impl WireSession {
+    /// Closes the session and drops the session key.
+    ///
+    /// Every later call except [`close`](Self::close) returns an error.
     pub fn close(&mut self) {
         self.phase = Phase::Closed;
     }
 
+    /// Builds the first handshake message: a session-authentication request
+    /// encrypted with the gateway's fixed bootstrap key.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if authentication was already started or the session
+    /// is closed.
     pub fn auth_request(&mut self) -> Result<Vec<u8>, String> {
         if !matches!(self.phase, Phase::Fresh) {
             return Err("session authentication already started or closed".into());
@@ -75,6 +127,16 @@ impl WireSession {
         Ok(request)
     }
 
+    /// Consumes the gateway's authentication reply and stores the session key
+    /// it carries.
+    ///
+    /// The session is closed if this fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the session is not awaiting authentication, the
+    /// reply is malformed, refused or for another command, or it omits the
+    /// 32-byte session key.
     pub fn accept_auth(&mut self, raw: &[u8]) -> Result<(), String> {
         let previous = std::mem::replace(&mut self.phase, Phase::Closed);
         if !matches!(previous, Phase::AwaitAuth) {
@@ -91,6 +153,20 @@ impl WireSession {
         Ok(())
     }
 
+    /// Builds the account-login message, encrypted with the session key.
+    ///
+    /// `login` must be a positive decimal integer without leading zeros that
+    /// fits in a `u64`. `password` may be at most 236 UTF-16 code units and
+    /// `server` 1 to 128, and neither may contain a NUL character; nothing is
+    /// truncated.
+    ///
+    /// The session is closed if this fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the session is not authenticated, if `login`,
+    /// `password` or `server` violate the limits above, or if the command is
+    /// too large to frame.
     pub fn login_request(
         &mut self,
         login: &str,
@@ -124,6 +200,14 @@ impl WireSession {
         Ok(request)
     }
 
+    /// Consumes the gateway's login reply and marks the session ready.
+    ///
+    /// The session is closed if this fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the session is not awaiting login, or the reply is
+    /// malformed, for another command, or carries a non-zero result code.
     pub fn accept_login(&mut self, raw: &[u8]) -> Result<(), String> {
         let previous = std::mem::replace(&mut self.phase, Phase::Closed);
         let Phase::AwaitLogin(key) = previous else {
@@ -134,6 +218,13 @@ impl WireSession {
         Ok(())
     }
 
+    /// Decrypts and parses one message received after login.
+    ///
+    /// The session is closed if the message cannot be decoded.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if login is not complete or [`decode_wire`] fails.
     pub fn decode(&mut self, raw: &[u8]) -> Result<Frame, String> {
         let Phase::Ready(key) = &self.phase else {
             return Err("account login is not complete".into());
@@ -145,6 +236,17 @@ impl WireSession {
         result
     }
 
+    /// Encrypts a read-only command for the gateway.
+    ///
+    /// Only the account, positions, deals, subscribe, rates, symbol-info,
+    /// symbols and heartbeat commands are accepted; trading, authentication
+    /// and login commands are refused (use [`encode_trade`](Self::encode_trade)
+    /// for trades).
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if login is not complete, `command` is not one of the
+    /// supported read commands, or `body` is too large to frame.
     pub fn encode_read(&self, command: u16, body: &[u8]) -> Result<Vec<u8>, String> {
         let Phase::Ready(key) = &self.phase else {
             return Err("account login is not complete".into());
@@ -167,6 +269,11 @@ impl WireSession {
 
     /// Encrypt one client-initiated web-gateway trade operation (`CMD_TRADE = 12`)
     /// directly inside the browser WASM session using the broker session key.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if login is not complete or `body` is not exactly
+    /// [`OP_SIZE`] bytes.
     pub fn encode_trade(&self, body: &[u8]) -> Result<Vec<u8>, String> {
         let Phase::Ready(key) = &self.phase else {
             return Err("account login is not complete".into());

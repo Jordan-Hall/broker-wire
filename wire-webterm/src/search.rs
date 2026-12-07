@@ -42,6 +42,14 @@ impl DirectoryConfig {
 
     /// Load directory configuration from `WIRE_DIRECTORY_URL`,
     /// `WIRE_DIRECTORY_CODE`, and `WIRE_DIRECTORY_UA`.
+    ///
+    /// Empty or whitespace-only values count as unset. `WIRE_DIRECTORY_UA`
+    /// is optional and defaults to `broker-wire/0.1`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if `WIRE_DIRECTORY_URL` or `WIRE_DIRECTORY_CODE` is
+    /// unset or empty.
     pub fn from_env() -> Result<Self, String> {
         let url = std::env::var("WIRE_DIRECTORY_URL")
             .ok()
@@ -67,12 +75,25 @@ impl DirectoryConfig {
     }
 }
 
+/// One server entry returned by the directory service.
 #[derive(Debug, Clone)]
 pub struct ServerHit {
+    /// Server name as the directory lists it.
     pub name: String,
+    /// Published `host:port` endpoints (a bare host is also accepted), in the
+    /// order the directory gave them.
     pub access: Vec<String>,
 }
 
+/// Chooses the web-gateway endpoint from a server's published access points.
+///
+/// Entries are `host:port` or a bare host. An entry on port 443 wins;
+/// otherwise the first valid entry's host is used. The returned endpoint
+/// always has the form `host:443`.
+///
+/// # Errors
+///
+/// Returns a message if `access` has no usable entry.
 pub fn pick_web_terminal(access: &[String]) -> Result<String, String> {
     let mut parsed = Vec::new();
     for item in access {
@@ -118,6 +139,10 @@ fn cookie() -> String {
 }
 
 /// Query a broker server directory using an explicit [`DirectoryConfig`].
+///
+/// Sends one signed form `POST` (12 second timeout) for `company` and returns
+/// the entries of the reply's `result` array as raw JSON values. Any network,
+/// HTTP-body or parse failure yields an empty vector rather than an error.
 pub async fn search_directory(company: &str, config: &DirectoryConfig) -> Vec<Value> {
     let body = format!("company={company}&code={}", config.product_code);
     let full = format!("{body}&signature={}&ver=2", signature(&body));
@@ -182,6 +207,14 @@ fn hits_named(payload: &[Value], server_name: &str) -> Vec<ServerHit> {
 }
 
 /// Resolve a server name via an explicit [`DirectoryConfig`].
+///
+/// Looks the name up case-insensitively, takes the first match and returns the
+/// host and port chosen by [`pick_web_terminal`] (the port is normally 443).
+///
+/// # Errors
+///
+/// Returns a message if the directory has no server with that name (including
+/// when the directory request fails) or the match has no usable endpoint.
 pub async fn find_web_terminal_with(
     server_name: &str,
     config: &DirectoryConfig,
@@ -198,6 +231,11 @@ pub async fn find_web_terminal_with(
 }
 
 /// Resolve a server name using [`DirectoryConfig::from_env`].
+///
+/// # Errors
+///
+/// Returns a message if the environment is not configured (see
+/// [`DirectoryConfig::from_env`]) or [`find_web_terminal_with`] fails.
 pub async fn find_web_terminal(server_name: &str) -> Result<(String, u16), String> {
     let config = DirectoryConfig::from_env()?;
     find_web_terminal_with(server_name, &config).await
@@ -205,6 +243,13 @@ pub async fn find_web_terminal(server_name: &str) -> Result<(String, u16), Strin
 
 /// Every endpoint the broker publishes for this server, in the order given,
 /// using an explicit [`DirectoryConfig`].
+///
+/// Every endpoint is rewritten to port 443 and duplicates are dropped.
+///
+/// # Errors
+///
+/// Returns a message if the directory has no server with that name (including
+/// when the directory request fails).
 pub async fn access_points_with(
     server_name: &str,
     config: &DirectoryConfig,
@@ -232,12 +277,24 @@ pub async fn access_points_with(
 }
 
 /// Every endpoint the broker publishes for this server using [`DirectoryConfig::from_env`].
+///
+/// # Errors
+///
+/// Returns a message if the environment is not configured or
+/// [`access_points_with`] fails.
 pub async fn access_points(server_name: &str) -> Result<Vec<String>, String> {
     let config = DirectoryConfig::from_env()?;
     access_points_with(server_name, &config).await
 }
 
 /// Every server name the broker directory lists for a company using an explicit [`DirectoryConfig`].
+///
+/// Names are de-duplicated and sorted.
+///
+/// # Errors
+///
+/// Returns a message if the directory returns no server names for `company`
+/// (including when the directory request fails).
 pub async fn list_servers_with(
     company: &str,
     config: &DirectoryConfig,
@@ -265,6 +322,11 @@ pub async fn list_servers_with(
 }
 
 /// Every server name the broker directory lists for a company using [`DirectoryConfig::from_env`].
+///
+/// # Errors
+///
+/// Returns a message if the environment is not configured or
+/// [`list_servers_with`] fails.
 pub async fn list_servers(company: &str) -> Result<Vec<String>, String> {
     let config = DirectoryConfig::from_env()?;
     list_servers_with(company, &config).await

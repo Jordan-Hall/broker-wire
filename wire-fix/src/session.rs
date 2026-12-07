@@ -10,11 +10,14 @@ use crate::message::Message;
 /// for 5.0, the DefaultApplVerID sent in Logon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixVersion {
+    /// FIX.4.4, sent with BeginString `FIX.4.4` and no DefaultApplVerID.
     Fix44,
-    Fix50Sp2, // over FIXT.1.1
+    /// FIX 5.0 SP2 carried over FIXT.1.1 (BeginString `FIXT.1.1`).
+    Fix50Sp2,
 }
 
 impl FixVersion {
+    /// The BeginString (tag 8) for this version: `FIX.4.4` or `FIXT.1.1`.
     pub fn begin_string(&self) -> &'static str {
         match self {
             FixVersion::Fix44 => "FIX.4.4",
@@ -30,16 +33,30 @@ impl FixVersion {
     }
 }
 
+/// FIX session state: identities, protocol version and sequence numbers.
+///
+/// Builds administrative messages (logon, heartbeat, test request, resend
+/// request, logout) as complete wire bytes and stamps the standard header on
+/// application messages. It performs no I/O. Credentials passed to
+/// [`Session::logon`] are written into the returned bytes only, never stored.
+#[derive(Debug, Clone)]
 pub struct Session {
+    /// Protocol version, which selects the BeginString.
     pub version: FixVersion,
-    pub sender: String, // 49 SenderCompID
-    pub target: String, // 56 TargetCompID
-    pub out_seq: u32,   // next outgoing 34
-    pub in_seq: u32,    // next expected incoming 34
+    /// SenderCompID (tag 49).
+    pub sender: String,
+    /// TargetCompID (tag 56).
+    pub target: String,
+    /// MsgSeqNum (tag 34) of the next outgoing message.
+    pub out_seq: u32,
+    /// MsgSeqNum expected on the next incoming message.
+    pub in_seq: u32,
+    /// HeartBtInt (tag 108) in seconds, sent in the logon.
     pub heartbeat_secs: u32,
 }
 
 impl Session {
+    /// Create a session with both sequence numbers at 1. Nothing is sent.
     pub fn new(version: FixVersion, sender: &str, target: &str, heartbeat_secs: u32) -> Self {
         Session {
             version,
@@ -71,6 +88,14 @@ impl Session {
 
     /// Stamp the standard header onto a message that already has 35=MsgType set,
     /// incrementing the outgoing sequence number.
+    ///
+    /// The header is SenderCompID (49), TargetCompID (56), MsgSeqNum (34) and
+    /// SendingTime (52, UTC), placed straight after the MsgType.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `body` has no fields (35 must be the first field), or if the
+    /// system clock is set before the Unix epoch.
     pub fn stamp_header(&mut self, body: &mut Message) {
         // FIX header order: 35 already present; insert 49,56,34,52 right after it.
         let mt = body.fields.remove(0); // (35, type)
@@ -86,6 +111,12 @@ impl Session {
         self.out_seq += 1;
     }
 
+    /// Stamp the header onto `body` (see [`Session::stamp_header`]) and encode it
+    /// into complete wire bytes, with BodyLength and CheckSum computed.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`Session::stamp_header`].
     pub fn encode(&mut self, body: &mut Message) -> Vec<u8> {
         self.stamp_header(body);
         body.encode(self.version.begin_string())
@@ -93,6 +124,13 @@ impl Session {
 
     /// Logon (35=A): EncryptMethod=0, HeartBtInt, ResetSeqNumFlag=Y, and for FIXT
     /// DefaultApplVerID. Optional username/password (553/554).
+    ///
+    /// Both sequence numbers are reset to 1 first, so the logon is always
+    /// message 1. Returns the complete wire bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the system clock is set before the Unix epoch.
     pub fn logon(&mut self, username: Option<&str>, password: Option<&str>) -> Vec<u8> {
         let mut m = Message::new();
         m.set(35, "A")
@@ -114,6 +152,8 @@ impl Session {
         self.encode(&mut m)
     }
 
+    /// Heartbeat (35=0), echoing `test_req_id` (112) when answering a test request.
+    /// Returns the wire bytes and advances the outgoing sequence number.
     pub fn heartbeat(&mut self, test_req_id: Option<&str>) -> Vec<u8> {
         let mut m = Message::new();
         m.set(35, "0");
@@ -123,12 +163,16 @@ impl Session {
         self.encode(&mut m)
     }
 
+    /// TestRequest (35=1) carrying `id` as TestReqID (112). Returns the wire bytes
+    /// and advances the outgoing sequence number.
     pub fn test_request(&mut self, id: &str) -> Vec<u8> {
         let mut m = Message::new();
         m.set(35, "1").set(112, id);
         self.encode(&mut m)
     }
 
+    /// ResendRequest (35=2) for sequence numbers `begin` (7) to `end` (16). Returns
+    /// the wire bytes and advances the outgoing sequence number.
     pub fn resend_request(&mut self, begin: u32, end: u32) -> Vec<u8> {
         let mut m = Message::new();
         m.set(35, "2")
@@ -137,6 +181,8 @@ impl Session {
         self.encode(&mut m)
     }
 
+    /// Logout (35=5) with optional `text` (58). Returns the wire bytes and advances
+    /// the outgoing sequence number.
     pub fn logout(&mut self, text: Option<&str>) -> Vec<u8> {
         let mut m = Message::new();
         m.set(35, "5");
@@ -148,6 +194,10 @@ impl Session {
 
     /// Process an inbound admin message; returns an optional reply to send.
     /// Advances in_seq. Responds to TestRequest(1) with Heartbeat echoing 112.
+    ///
+    /// `in_seq` is set to the received MsgSeqNum plus one; gaps are not
+    /// detected or answered with a resend request. Returns `None` for any
+    /// other message type and for bytes that do not decode.
     pub fn on_inbound(&mut self, raw: &[u8]) -> Option<Vec<u8>> {
         let m = Message::decode(raw).ok()?;
         if let Some(seq) = m.get(34).and_then(|s| s.parse::<u32>().ok()) {

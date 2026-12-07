@@ -8,6 +8,13 @@ use std::collections::BTreeMap;
 impl Client {
     /// Retail account margin from synchronized terms and broker position rates.
     /// Unsupported portfolio or dynamic terms return an error, never a zero estimate.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if margin terms are missing or unsupported,
+    /// currency precision or position/order fields are invalid, required
+    /// currency conversion quotes are unavailable, or netting-mode order
+    /// margin requires broker validation.
     pub fn margin(&self) -> Result<f64> {
         let terms = self
             .state

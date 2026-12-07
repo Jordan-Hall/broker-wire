@@ -1,25 +1,38 @@
 //! Native build-6182 interpreters for authentication tags 28 and 35.
 //!
 //! Programs contain little-endian triples: instruction, left operand, right
-//! operand. Arithmetic wraps at 64 bits. These functions do not access a
-//! terminal, network service, captured answer or account credential.
+//! operand. Arithmetic wraps at 64 bits. These functions are pure arithmetic
+//! over the supplied program bytes: they access no terminal, network service
+//! or account credential.
 
 use crate::error::{ProtocolError, Result};
 
+/// The client build number these challenge interpreters correspond to.
 pub const CLIENT_BUILD: u16 = 6182;
+/// The seed login callers pass to [`solve`].
 pub const LOGIN_SEED: u64 = 0xc9d1_c265_16d7;
 const MAX_PROGRAM_BYTES: usize = 64 * 1024;
 const FINAL_XOR: u64 = 0xc9d1_4005_0011;
 
+/// Which challenge program grammar to interpret.
 #[derive(Debug, Clone, Copy)]
 pub enum Version {
+    /// The program carried in authentication tag 28.
     Tag28,
+    /// The program carried in authentication tag 35.
     Tag35,
 }
 
 /// Execute a bounded challenge program, with an explicit seed for conformance
 /// testing. Login callers use [`LOGIN_SEED`]. A halt returns immediately;
 /// programs without a halt return their last accumulator value.
+///
+/// `program` is a sequence of 24-byte little-endian instruction triples.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] when `program` is empty, longer than 64 KiB, or
+/// not a multiple of 24 bytes.
 pub fn solve(version: Version, program: &[u8], seed: u64) -> Result<u64> {
     if program.is_empty() || program.len() > MAX_PROGRAM_BYTES || !program.len().is_multiple_of(24)
     {

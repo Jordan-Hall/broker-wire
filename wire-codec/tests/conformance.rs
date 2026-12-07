@@ -1,7 +1,7 @@
 //! Self-contained wire-protocol conformance tests.
 //!
 //! Every test uses purely synthetic inputs constructed in Rust — no external
-//! fixtures, no host metadata, no captured server traffic, and no network I/O.
+//! fixtures, no host metadata, no real account data, and no network I/O.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,10 @@ use broker_wire_codec::crypto::{
 };
 use broker_wire_codec::depth::{DepthEntry, DepthRecord, decode_depth_record, encode_depth_record};
 use broker_wire_codec::frame::{COMPRESSED, FINAL, Frame, FrameParser};
-use broker_wire_codec::hexutil;
+
+#[path = "common/hexutil.rs"]
+mod hexutil;
+
 use broker_wire_codec::history::{
     ByteReader, ColumnValues, make_column_group, make_trailing_hour_segment, read_column_group,
     read_trailing_hour_segment,

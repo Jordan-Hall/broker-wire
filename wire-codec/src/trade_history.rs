@@ -7,11 +7,26 @@ use crate::{
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
+/// Decoded trade-history reply, keyed to the request subtype.
 pub enum TradeHistory {
+    /// Orders (reply subtype 32), sorted by ticket.
     Orders(Vec<Order>),
+    /// Deals (reply subtype 33), sorted by ticket.
     Deals(Vec<Deal>),
 }
 
+/// Decode an uncached order (subtype 32) or deal (subtype 33) history reply.
+///
+/// The reply is a list of buckets. Each bucket either adds records or, for a
+/// removal bucket (action 0), first lists tickets to drop from everything
+/// accumulated so far; later records replace earlier ones with the same
+/// ticket. Buckets with action 1 (and, for orders, action 4) carry no records
+/// here and are skipped. The result is sorted by ticket.
+///
+/// # Errors
+///
+/// Returns an error if the subtype is not 32 or 33, the data is truncated, a
+/// count is invalid, a record fails to parse, or bytes trail the last bucket.
 pub fn decode_trade_history(bytes: &[u8]) -> Result<TradeHistory> {
     let mut r = Reader::new(bytes);
     let subtype = r.byte()?;

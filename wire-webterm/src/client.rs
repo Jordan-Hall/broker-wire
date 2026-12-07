@@ -1,4 +1,17 @@
 //! Live web-terminal session.
+//!
+//! [`Client`] owns one authenticated WebSocket to an MT5-compatible web
+//! gateway. It performs the two-step handshake (session authentication, then
+//! account login), loads the account frame and symbol list, and then runs
+//! background tasks that decode pushed frames, keep a quote cache, keep the
+//! position and order book current from the server's pushes, and send
+//! keep-alive heartbeats. Reads are request/answer pairs matched by command id;
+//! trade submission retains the broker's answer so a caller timeout never loses
+//! it. Times in decoded records are the server's clock (see
+//! [`Client::timezone_shift_seconds`]); [`crate::session::Session`] converts
+//! them to UTC.
+//!
+//! Failures are reported as [`Error`], a message-carrying error type.
 
 use crate::crypto::{STATIC_KEY, aes_decrypt, aes_encrypt};
 use crate::parse::{
@@ -18,8 +31,11 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 
+/// Error returned by [`Client`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A human-readable description of the failure. Handshake failures are
+    /// prefixed with the phase, for example `web-terminal account login: ...`.
     #[error("{0}")]
     Msg(String),
 }
@@ -46,6 +62,13 @@ impl PendingRead {
     }
 }
 
+/// One authenticated connection to an MT5-compatible web gateway.
+///
+/// Cloning is cheap and every clone shares the same socket and caches. The
+/// socket is closed when the last clone is dropped, or when the server closes
+/// it (see [`is_closed`](Self::is_closed)). The login password is not retained
+/// and the [`Debug`](std::fmt::Debug) output never includes credentials or
+/// key material.
 #[derive(Clone)]
 pub struct Client {
     tx: mpsc::Sender<Vec<u8>>,
@@ -74,7 +97,26 @@ pub struct Client {
     server: String,
 }
 
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("login", &self.login)
+            .field("server", &self.server)
+            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
 impl Client {
+    /// Resolves `server` to a gateway host through the directory service
+    /// configured by [`DirectoryConfig::from_env`], connects and logs in.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Msg`] if the directory is not configured or does not
+    /// list the server, or if the connection, session authentication, account
+    /// login, or initial account and symbol loading fails or times out (20 s
+    /// per handshake step).
     pub async fn connect(login: u64, password: &str, server: &str) -> Result<Self, Error> {
         let (host, port) = find_web_terminal(server)
             .await
@@ -82,6 +124,14 @@ impl Client {
         Self::dial(&host, port, login, password, server).await
     }
 
+    /// Like [`connect`](Self::connect), but resolves the gateway host through
+    /// an explicit [`DirectoryConfig`] instead of the environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Msg`] under the same conditions as
+    /// [`connect`](Self::connect), except that no environment configuration is
+    /// needed.
     pub async fn connect_with_directory(
         login: u64,
         password: &str,
@@ -97,6 +147,14 @@ impl Client {
     /// Connect through a named `host:port` rather than whichever endpoint the
     /// search picks first. Used to tell "this host refuses us" apart from
     /// "every host refuses us".
+    ///
+    /// `endpoint` is `host:port`; the connection uses `wss://host:port/terminal`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Msg`] if `endpoint` is not `host:port` with a numeric
+    /// port, or if the connection, handshake, or initial account and symbol
+    /// loading fails or times out.
     pub async fn connect_via(
         endpoint: &str,
         login: u64,
@@ -335,6 +393,17 @@ impl Client {
         Ok(())
     }
 
+    /// Sends one command and waits for the answer carrying the same command id.
+    ///
+    /// Only one request per command id is in flight at a time. The wait is 20
+    /// seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Msg`] if the session is closed, the outgoing queue is
+    /// closed, an earlier request for the same command is still unanswered
+    /// (after a timeout or cancellation), the wait times out, or the connection
+    /// drops before an answer arrives.
     pub async fn request(&self, cmd: u16, payload: &[u8]) -> Result<Frame, Error> {
         self.request_within(cmd, payload, Duration::from_secs(20))
             .await
@@ -388,9 +457,8 @@ impl Client {
         self.frames.subscribe()
     }
 
-    /// True once the socket has closed or failed. A closed client never
-    /// recovers; dial a new one.
-    /// How long since the server last sent a quote frame.
+    /// How long since the server last updated the quote cache (or, before any
+    /// quote, since the connection was established).
     pub fn quote_silence(&self) -> Duration {
         Duration::from_millis((now_ms() - self.last_quote_ms.load(Ordering::Relaxed)).max(0) as u64)
     }
@@ -407,6 +475,8 @@ impl Client {
             .unwrap_or_default()
     }
 
+    /// True once the socket has closed or failed. A closed client never
+    /// recovers; dial a new one.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
@@ -418,6 +488,10 @@ impl Client {
 
     /// Read the full specification of `names` and keep it in the symbol
     /// cache. Names the server does not list are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] under the conditions of [`request`](Self::request).
     pub async fn symbol_info(&self, names: &[String]) -> Result<Vec<Symbol>, Error> {
         let ids: Vec<u32> = {
             let map = self.symbols.lock().await;
@@ -441,6 +515,13 @@ impl Client {
         Ok(infos)
     }
 
+    /// Requests the account frame again and returns it.
+    ///
+    /// The cached account and the server time-zone shift are updated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] under the conditions of [`request`](Self::request).
     pub async fn account(&self) -> Result<Account, Error> {
         let frame = self.request(CMD_ACCOUNT, &[]).await?;
         let acct = parse_account(&frame.body, self.login, &self.server);
@@ -450,10 +531,13 @@ impl Client {
         Ok(acct)
     }
 
+    /// The account as last read, without contacting the server.
     pub async fn cached_account(&self) -> Option<Account> {
         self.account.lock().await.clone()
     }
 
+    /// A copy of the symbol cache, keyed by name. Entries gain their full
+    /// specification once read with [`symbol_info`](Self::symbol_info).
     pub async fn symbols(&self) -> HashMap<String, Symbol> {
         self.symbols.lock().await.clone()
     }
@@ -461,6 +545,13 @@ impl Client {
     /// Add `names` to this connection's quote subscription. The request
     /// carries every symbol subscribed so far: asking for one new symbol
     /// alone stopped the quotes of all the others.
+    ///
+    /// Names not in the symbol cache are ignored; if none are known nothing is
+    /// sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if the outgoing queue is closed.
     pub async fn subscribe(&self, names: &[String]) -> Result<(), Error> {
         let map = self.symbols.lock().await.clone();
         let ids: Vec<u32> = names
@@ -479,10 +570,18 @@ impl Client {
             .await
     }
 
+    /// The latest cached quote for `symbol`, if one has arrived.
     pub async fn quote(&self, symbol: &str) -> Option<Quote> {
         self.quotes.lock().await.get(symbol).cloned()
     }
 
+    /// Subscribes to `symbol` and waits up to about 8 seconds for its first
+    /// quote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if the subscription cannot be sent or no quote arrives
+    /// in time.
     pub async fn wait_quote(&self, symbol: &str) -> Result<Quote, Error> {
         self.subscribe(&[symbol.to_string()]).await?;
         for _ in 0..40 {
@@ -494,10 +593,22 @@ impl Client {
         Err(Error::Msg(format!("no quote for {symbol}")))
     }
 
+    /// Open positions. The first call reads the login book; afterwards the book
+    /// is kept current from the server's pushes. Times are the server clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if the first read fails (see [`request`](Self::request)).
     pub async fn positions(&self) -> Result<Vec<Position>, Error> {
         Ok(self.book().await?.positions.values().cloned().collect())
     }
 
+    /// Pending orders, from the same book as [`positions`](Self::positions).
+    /// Times are the server clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] if the first read fails (see [`request`](Self::request)).
     pub async fn orders(&self) -> Result<Vec<Order>, Error> {
         Ok(self.book().await?.orders.values().cloned().collect())
     }
@@ -533,6 +644,13 @@ impl Client {
         Ok(slot.seed(seeded).clone())
     }
 
+    /// Deals executed between `from` and `to`, in server-clock seconds.
+    ///
+    /// The wait for the reply is 60 seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] under the conditions of [`request`](Self::request).
     pub async fn deals(&self, from: u32, to: u32) -> Result<Vec<Deal>, Error> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&from.to_le_bytes());
@@ -546,6 +664,16 @@ impl Client {
         ))
     }
 
+    /// The most recent `count` candles of timeframe `tf` (`"M1"`, `"M5"`,
+    /// `"M15"`, `"M30"`, `"H1"`, `"H4"`, `"D1"`; others are treated as `"M5"`).
+    ///
+    /// The window ends at the local clock's current Unix time without applying
+    /// the server's UTC offset, and is `count + 10` bars long; the reply may
+    /// hold more or fewer bars.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] under the conditions of [`request`](Self::request).
     pub async fn candles(
         &self,
         symbol: &str,
@@ -572,6 +700,12 @@ impl Client {
     }
 
     /// Candles the server holds between `from` and `to` (seconds).
+    ///
+    /// Both times are server-clock seconds and are clamped to `0..=i32::MAX`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] under the conditions of [`request`](Self::request).
     pub async fn candles_between(
         &self,
         symbol: &str,
@@ -593,6 +727,19 @@ impl Client {
 
     /// Send once and retain the correlated broker answer after a timeout or
     /// cancellation. Only a terminal receipt admits another mutation.
+    ///
+    /// `op` is a trade operation built by [`pack_op`]; its first four bytes are
+    /// the request id. Sending the identical `op` again does not transmit it
+    /// twice but returns the recorded result. On success the tuple is
+    /// `(retcode, deal, order, price)`, with zero for ids and price the broker
+    /// did not report.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Msg`] if `op` is shorter than four bytes, the request
+    /// id was already used for a different operation, a previous trade has no
+    /// broker result yet, the session is closed, or no result arrives within 25
+    /// seconds.
     pub async fn send_op(&self, op: &[u8]) -> Result<(u32, i64, i64, f64), Error> {
         self.send_op_within(op, Duration::from_secs(25)).await
     }
@@ -725,6 +872,8 @@ impl Client {
             .filter(|r| r.terminal())
     }
 
+    /// The cached symbol named `name`, if the server lists it. Resolves without
+    /// contacting the server.
     pub fn symbol(&self, name: &str) -> impl std::future::Future<Output = Option<Symbol>> + Send {
         let symbols = self.symbols.clone();
         let name = name.to_string();

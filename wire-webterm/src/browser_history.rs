@@ -1,4 +1,6 @@
-//! Strict command-11 candle reads. Request context is not broker identity proof.
+//! Strict [`CMD_RATES`](crate::protocol::CMD_RATES) (command 11) candle request builder and response decoder.
+//!
+//! Request context is echoed into the JSON output but is not broker identity proof.
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -15,6 +17,13 @@ fn context(symbol: &str, timeframe: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates parameters and builds a 74-byte [`CMD_RATES`](crate::protocol::CMD_RATES) candle request payload.
+///
+/// # Errors
+///
+/// Returns an error if `symbol` is empty, exceeds 32 UTF-16 code units, or
+/// contains control characters, if `timeframe` is not one of `"M1"`, `"M5"`,
+/// `"M15"`, `"M30"`, `"H1"`, `"H4"`, or `"D1"`, or if `from < 0` or `from >= to`.
 pub fn request(symbol: &str, timeframe: &str, from: i32, to: i32) -> Result<Vec<u8>, String> {
     context(symbol, timeframe)?;
     if from < 0 || from >= to {
@@ -44,6 +53,16 @@ struct History<'a> {
     candles: Vec<Candle>,
 }
 
+/// Decodes a [`CMD_RATES`](crate::protocol::CMD_RATES) response body of 48-byte candle records,
+/// orders them by ascending server-clock timestamp, and serializes the result as compact JSON.
+///
+/// # Errors
+///
+/// Returns an error if `symbol` or `timeframe` fails validation (see [`request`]),
+/// if `body` length is not a multiple of 48 bytes or contains more than 50,000
+/// candles, if any OHLC price is non-finite or violates `low <= min(open, close)`
+/// and `high >= max(open, close)`, if volume is negative, if two candles share
+/// the same timestamp, or if JSON serialization fails.
 pub fn history_json(body: &[u8], symbol: &str, timeframe: &str) -> Result<String, String> {
     context(symbol, timeframe)?;
     if !body.len().is_multiple_of(48) || body.len() / 48 > 50_000 {

@@ -3,32 +3,47 @@
 //! A depth record is bit-packed with the same LSB-first `k=2` reader as the
 //! quote records: a symbol id, two opaque header values, an entry count, then
 //! that many entries. Entry types are 0 reset, 1 sell-book, 2 buy-book, 3
-//! sell-market, 4 buy-market. The consumer's outer loop compares a bit cursor
-//! against a byte length (a documented defect that can stop after one record);
-//! the batch decoder consumes complete records plus at most seven zero bits.
-//! Empty broker snapshots are verified; nonempty books need live validation.
+//! sell-market, 4 buy-market. Records follow one another without byte
+//! alignment; the batch decoder consumes complete records plus at most seven
+//! zero padding bits. Empty broker snapshots are verified; nonempty books need
+//! live validation.
 
 use crate::bitpack::{BitReader, BitWriter};
 use crate::error::{ProtocolError, Result};
 
+/// One entry of a depth record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DepthEntry {
+    /// 64-bit field mask, carried verbatim.
     pub mask: u64,
+    /// Entry type: 0 reset, 1 sell-book, 2 buy-book, 3 sell-market, 4 buy-market.
     pub entry_type: u8,
+    /// Price as an integer; no decimal scaling is applied here.
     pub price_integer: i64,
+    /// Signed change in volume at this price, in the protocol's integer units.
     pub volume_delta: i64,
+    /// Auxiliary 64-bit value, carried verbatim.
     pub auxiliary: i64,
 }
 
+/// One bit-packed depth record: a symbol, two header values and its entries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DepthRecord {
+    /// Numeric id of the symbol the record applies to.
     pub symbol_id: i32,
+    /// First header value, carried verbatim.
     pub opaque_header_a: i64,
+    /// Second header value, carried verbatim.
     pub opaque_header_b: u64,
+    /// The record's entries, in stream order.
     pub entries: Vec<DepthEntry>,
 }
 
 /// Encode one depth record.
+///
+/// # Errors
+///
+/// Returns an error if a value does not fit its bit-packed field.
 pub fn encode_depth_record(rec: &DepthRecord) -> Result<Vec<u8>> {
     let mut w = BitWriter::new();
     w.packed(rec.symbol_id as i128, 32)?;
@@ -46,6 +61,13 @@ pub fn encode_depth_record(rec: &DepthRecord) -> Result<Vec<u8>> {
 }
 
 /// Decode one record without assuming byte alignment between records.
+///
+/// Returns the record and the number of bits it occupied.
+///
+/// # Errors
+///
+/// Returns an error if the data ends inside the record, an entry's volume does
+/// not fit `i64`, or the entry count exceeds 100,000.
 pub fn decode_depth_record(data: &[u8]) -> Result<(DepthRecord, usize)> {
     let mut r = BitReader::new(data);
     let record = read_record(&mut r)?;
@@ -53,6 +75,12 @@ pub fn decode_depth_record(data: &[u8]) -> Result<(DepthRecord, usize)> {
 }
 
 /// Decode all records. Only up to seven zero padding bits may follow the last.
+///
+/// # Errors
+///
+/// Returns an error if a record is truncated or malformed (see
+/// [`decode_depth_record`]), the batch holds more than 1024 records or 100,000
+/// entries in total, or the trailing padding bits are not all zero.
 pub fn decode_depth(data: &[u8]) -> Result<Vec<DepthRecord>> {
     let mut r = BitReader::new(data);
     let mut records = Vec::new();
@@ -71,7 +99,7 @@ pub fn decode_depth(data: &[u8]) -> Result<Vec<DepthRecord>> {
     Ok(records)
 }
 
-fn read_record(r: &mut BitReader) -> Result<DepthRecord> {
+fn read_record(r: &mut BitReader<'_>) -> Result<DepthRecord> {
     let symbol_id = r.packed(32, true)? as i32;
     let opaque_header_a = r.packed(64, true)? as i64;
     let opaque_header_b = r.packed(64, false)? as u64;

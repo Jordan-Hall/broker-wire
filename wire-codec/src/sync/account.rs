@@ -5,9 +5,12 @@ use crate::account::{ACCOUNT_REC_SIZE, AccountState, parse_account_rec};
 use crate::error::{ProtocolError, Result};
 use crate::records::{AccountTerms, Deal, Order, Record, Symbol};
 
+/// A broker access point advertised in synchronization routing metadata (tag 23).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessPoint {
+    /// Display name of the access point.
     pub name: String,
+    /// Deduplicated non-empty `host:port` addresses advertised for this access point.
     pub addresses: Vec<String>,
 }
 
@@ -15,31 +18,50 @@ pub struct AccessPoint {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncSectionPresence {
+    /// The section did not appear in the synchronization stream.
     #[default]
     Absent,
+    /// The broker sent the section's payload (which may contain zero records).
     Provided,
     /// The broker sent the collection's unchanged marker, without records.
     Unchanged,
 }
+
+/// Per-section presence recorded while parsing a synchronization stream.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SyncSections {
+    /// Presence of the account record (tag 37).
     pub account: SyncSectionPresence,
+    /// Presence of account margin and currency terms (tag 7).
     pub terms: SyncSectionPresence,
+    /// Presence of the symbol catalog (tag 7).
     pub symbols: SyncSectionPresence,
+    /// Presence of open orders (tag 31).
     pub orders: SyncSectionPresence,
+    /// Presence of open positions (tag 36).
     pub positions: SyncSectionPresence,
+    /// Presence of server routing and timezone metadata (tag 23).
     pub routing: SyncSectionPresence,
 }
 
+/// Account, catalog, book, and routing state parsed from a synchronization stream.
 #[derive(Debug, Clone)]
 pub struct SynchronizedState {
+    /// Which sections were absent, provided, or marked unchanged in the stream.
     pub sections: SyncSections,
+    /// Account record parsed from tag 37.
     pub account: AccountState,
+    /// Account margin and currency terms from tag 7, when present.
     pub terms: Option<AccountTerms>,
+    /// Symbol catalog entries from tag 7 (empty when absent or unchanged).
     pub symbols: Vec<Symbol>,
+    /// Working orders from tag 31.
     pub orders: Vec<Order>,
+    /// Open positions from tag 36.
     pub positions: Vec<Deal>,
+    /// Broker server timezone offset in minutes from tag 23, when present.
     pub server_timezone_minutes: Option<i32>,
+    /// Access points advertised in tag 23.
     pub access_points: Vec<AccessPoint>,
 }
 
@@ -196,10 +218,24 @@ impl<'a> Reader<'a> {
 
 /// Read the account only after every section is structurally complete.
 /// The caller can retain the original stream for other account/symbol fields.
+///
+/// # Errors
+///
+/// Same as [`parse_synchronized_state`].
 pub fn parse_sync_account(stream: &[u8], record_build: i16) -> Result<AccountState> {
     Ok(parse_synchronized_state(stream, record_build)?.account)
 }
 
+/// Parse a complete modern synchronization stream into a [`SynchronizedState`].
+///
+/// Every section in `stream` is consumed and validated before returning.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] if `record_build` is below 4072, the stream
+/// status is non-zero, the stream is truncated, contains duplicate account or
+/// symbol-foundation sections, has an invalid count/status or unsupported tag,
+/// or omits the account record (tag 37).
 pub fn parse_synchronized_state(stream: &[u8], record_build: i16) -> Result<SynchronizedState> {
     if record_build < 4072 {
         return Err(ProtocolError::new(

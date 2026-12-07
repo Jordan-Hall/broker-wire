@@ -8,73 +8,124 @@ use crate::{
     trade::{MarketTradeFields, build_trade_record},
 };
 use serde::Deserialize;
+use std::fmt;
 
+/// A trade command as sent by the browser, selected by the JSON `"type"` tag
+/// (`market`, `pending`, `modify_position`, `modify_order`, `close_position`,
+/// `cancel_order`).
+///
+/// Volumes are in lots and prices in the symbol's quote currency. Optional
+/// numeric fields that are omitted default to zero.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TradeCommand {
+    /// Open a position at the current market price.
     Market {
+        /// Symbol name, looked up in the session's symbol book.
         symbol: String,
+        /// Direction of the position.
         side: Side,
+        /// Volume in lots.
         volume: f64,
+        /// Stop-loss price; zero (the default) is the unset value.
         #[serde(default)]
         sl: f64,
+        /// Take-profit price; zero (the default) is the unset value.
         #[serde(default)]
         tp: f64,
+        /// Free-text trade comment, at most 31 UTF-16 code units.
         #[serde(default)]
         comment: String,
     },
+    /// Place a pending order.
     Pending {
+        /// Symbol name, looked up in the session's symbol book.
         symbol: String,
+        /// Which kind of pending order to place.
         kind: PendingKind,
+        /// Volume in lots.
         volume: f64,
+        /// Order price (the trigger price for stop orders).
         price: f64,
+        /// Stop-loss price; zero (the default) is the unset value.
         #[serde(default)]
         sl: f64,
+        /// Take-profit price; zero (the default) is the unset value.
         #[serde(default)]
         tp: f64,
+        /// Limit price of a stop-limit order; zero (the default) otherwise.
         #[serde(default)]
         stop_limit: f64,
+        /// Expiry as a UTC Unix timestamp in seconds; zero (the default) or a
+        /// negative value means the order does not expire.
         #[serde(default)]
         expiry: i64,
+        /// Free-text trade comment, at most 31 UTF-16 code units.
         #[serde(default)]
         comment: String,
     },
+    /// Change the stop-loss and take-profit of an open position.
     ModifyPosition {
+        /// Ticket of the position to change.
         ticket: u64,
+        /// New stop-loss price.
         sl: f64,
+        /// New take-profit price.
         tp: f64,
     },
+    /// Change the price, stop-loss and take-profit of a pending order.
     ModifyOrder {
+        /// Ticket of the pending order to change.
         ticket: u64,
+        /// New order price.
         price: f64,
+        /// New stop-loss price.
         sl: f64,
+        /// New take-profit price.
         tp: f64,
     },
+    /// Close an open position, in whole or in part.
     ClosePosition {
+        /// Ticket of the position to close.
         ticket: u64,
+        /// Volume to close in lots; `None` (the default) closes the whole
+        /// position.
         #[serde(default)]
         volume: Option<f64>,
     },
+    /// Cancel a pending order.
     CancelOrder {
+        /// Ticket of the pending order to cancel.
         ticket: u64,
     },
 }
 
+/// Direction of a market trade, as the lowercase JSON strings `"buy"` and
+/// `"sell"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
+    /// Buy at the ask.
     Buy,
+    /// Sell at the bid.
     Sell,
 }
 
+/// Kind of pending order, as snake_case JSON strings (`"buy_limit"`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PendingKind {
+    /// Buy limit order (wire order type 2).
     BuyLimit,
+    /// Sell limit order (wire order type 3).
     SellLimit,
+    /// Buy stop order (wire order type 4).
     BuyStop,
+    /// Sell stop order (wire order type 5).
     SellStop,
+    /// Buy stop-limit order (wire order type 6).
     BuyStopLimit,
+    /// Sell stop-limit order (wire order type 7).
     SellStopLimit,
 }
 
@@ -101,6 +152,8 @@ impl TradeCommand {
             _ => None,
         }
     }
+    /// The position ticket a modify or close command targets; `None` for any
+    /// other command.
     pub fn position_ticket(&self) -> Option<u64> {
         match self {
             TradeCommand::ModifyPosition { ticket, .. }
@@ -108,6 +161,8 @@ impl TradeCommand {
             _ => None,
         }
     }
+    /// The pending-order ticket a modify or cancel command targets; `None` for
+    /// any other command.
     pub fn order_ticket(&self) -> Option<u64> {
         match self {
             TradeCommand::ModifyOrder { ticket, .. } | TradeCommand::CancelOrder { ticket } => {
@@ -121,7 +176,10 @@ impl TradeCommand {
 /// A request refused before sending, with its protocol return code.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
+    /// Protocol trade return code for the refusal, for example `10014` for an
+    /// invalid volume or `10036` for a position that is not found.
     pub retcode: i32,
+    /// Short human-readable reason.
     pub message: String,
 }
 
@@ -134,16 +192,35 @@ fn refuse(retcode: i32, message: &str) -> Refusal {
 
 /// What the session knows that the record needs.
 pub struct Context<'a> {
+    /// Trading account login, written into the record.
     pub login: u64,
+    /// Request identifier written into the record; it must be positive.
     pub request_id: i32,
     /// Looks up a symbol of the current book by name.
     pub symbol: &'a dyn Fn(&str) -> Option<Symbol>,
+    /// The open position that a modify or close command targets, if the
+    /// session holds it.
     pub position: Option<Deal>,
+    /// The pending order that a modify or cancel command targets, if the
+    /// session holds it.
     pub order: Option<Order>,
     /// The current bid and ask, needed for instant-execution market prices.
     pub quote: Option<(f64, f64)>,
     /// Broker server clock minus UTC, for a pending order's expiry.
     pub server_offset_seconds: Option<i64>,
+}
+
+impl fmt::Debug for Context<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("login", &self.login)
+            .field("request_id", &self.request_id)
+            .field("has_position", &self.position.is_some())
+            .field("has_order", &self.order.is_some())
+            .field("quote", &self.quote)
+            .field("server_offset_seconds", &self.server_offset_seconds)
+            .finish_non_exhaustive()
+    }
 }
 
 fn volume(v: f64, s: &Symbol) -> Result<u64, Refusal> {
@@ -163,6 +240,28 @@ fn volume(v: f64, s: &Symbol) -> Result<u64, Refusal> {
 }
 
 /// The 800-byte trade record for one command.
+///
+/// Volumes are converted from lots to wire units (1e-8 lot) and checked against
+/// the symbol's minimum, maximum and step. Market commands on a symbol with
+/// execution mode below 2 take their price from `cx.quote` (ask for a buy, bid
+/// for a sell) with a deviation of 20.
+///
+/// # Errors
+///
+/// Returns a [`Refusal`] when the request cannot be built, in which case nothing
+/// has been sent:
+///
+/// * `10013`: non-positive request id, unknown symbol, ticket above `i64::MAX`,
+///   a comment longer than 31 UTF-16 units, or a record that fails to encode;
+/// * `10014`: volume not finite, out of range, or violating the symbol's
+///   minimum, maximum or step;
+/// * `10015`: a price, stop-loss, take-profit or stop-limit price that is not
+///   finite or is negative;
+/// * `10021`: a native-execution market command without a current quote;
+/// * `10022`: a pending expiry while the server clock offset is unknown, or an
+///   expiry that overflows when the offset is added;
+/// * `10035` / `10036`: the targeted order or position is not in `cx`;
+/// * `10038`: the close volume exceeds the position volume.
 pub fn trade_record(command: &TradeCommand, cx: &Context<'_>) -> Result<Vec<u8>, Refusal> {
     if cx.request_id <= 0 {
         return Err(refuse(10013, "trade request ID must be positive"));

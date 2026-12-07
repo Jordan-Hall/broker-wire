@@ -11,12 +11,18 @@ use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// Wire type of one trade-record field. All numbers are little-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// Signed 32-bit integer (4 bytes).
     I32,
+    /// Signed 64-bit integer (8 bytes).
     I64,
+    /// Unsigned 64-bit integer (8 bytes).
     U64,
+    /// IEEE-754 double (8 bytes).
     F64,
+    /// A fixed run of this many raw bytes.
     Bytes(usize),
 }
 
@@ -31,6 +37,9 @@ impl Kind {
 }
 
 /// Field order and types of the trade record, contiguous, totalling 800 bytes.
+///
+/// Fields named `opaque_*`, `text_*` and `unknown_*` have no assigned meaning
+/// here and are carried through verbatim.
 pub const TRADE_FIELDS: [(&str, Kind); 34] = [
     ("request_id", Kind::I32),
     ("opaque_016", Kind::Bytes(64)),
@@ -73,12 +82,18 @@ pub fn trade_record_size() -> usize {
     TRADE_FIELDS.iter().map(|(_, k)| k.size()).sum()
 }
 
+/// The value of one trade-record field, matching its [`Kind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    /// Value of a [`Kind::I32`] field.
     I32(i32),
+    /// Value of a [`Kind::I64`] field.
     I64(i64),
+    /// Value of a [`Kind::U64`] field.
     U64(u64),
+    /// Value of a [`Kind::F64`] field.
     F64(f64),
+    /// Value of a [`Kind::Bytes`] field; its length equals the field size.
     Bytes(Vec<u8>),
 }
 
@@ -107,10 +122,19 @@ impl TradeRecord {
         TradeRecord { fields }
     }
 
+    /// The value of the field called `name`, or `None` if there is no such
+    /// field in [`TRADE_FIELDS`].
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.fields.iter().find(|(n, _)| *n == name).map(|(_, v)| v)
     }
 
+    /// Replace the value of the field called `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `name` is not a field in [`TRADE_FIELDS`], or if
+    /// `value` does not match the field's [`Kind`] (including a byte value whose
+    /// length differs from the field size). The record is left unchanged.
     pub fn set(&mut self, name: &'static str, value: Value) -> Result<()> {
         let kind = TRADE_FIELDS
             .iter()
@@ -137,6 +161,11 @@ impl TradeRecord {
 }
 
 /// Serialize a record to its 800 fixed bytes.
+///
+/// # Errors
+///
+/// Returns an error if the record does not hold exactly the [`TRADE_FIELDS`] in
+/// order, or if a value does not match its field's kind or size.
 pub fn pack_trade_record(record: &TradeRecord) -> Result<Vec<u8>> {
     if record.fields.len() != TRADE_FIELDS.len() {
         return Err(ProtocolError::new("trade record has the wrong field set"));
@@ -163,6 +192,10 @@ pub fn pack_trade_record(record: &TradeRecord) -> Result<Vec<u8>> {
 }
 
 /// Parse the 800 fixed bytes into a typed record.
+///
+/// # Errors
+///
+/// Returns an error if `record` is not exactly 800 bytes long.
 pub fn parse_trade_record(record: &[u8]) -> Result<TradeRecord> {
     if record.len() != trade_record_size() {
         return Err(ProtocolError::new(format!(
@@ -202,6 +235,9 @@ fn write_utf16_field(dst: &mut [u8], s: &str) {
 }
 
 /// UTF-16LE, null-padded (or truncated) to `size` bytes.
+///
+/// Truncation happens on a 2-byte unit boundary, so a surrogate pair can be cut
+/// in half; an odd trailing byte of `size` stays zero.
 pub fn utf16_field(s: &str, size: usize) -> Vec<u8> {
     let mut v = vec![0u8; size];
     write_utf16_field(&mut v, s);
@@ -212,6 +248,10 @@ pub fn utf16_field(s: &str, size: usize) -> Vec<u8> {
 pub const TRADE_LOGIN_OFFSET: usize = 72;
 
 /// Extract the `login` field from a validated 800-byte trade record without allocating.
+///
+/// # Errors
+///
+/// Returns an error if `record` is not exactly 800 bytes long.
 pub fn trade_record_login(record: &[u8]) -> Result<u64> {
     if record.len() != 800 {
         return Err(ProtocolError::new(
@@ -226,33 +266,64 @@ pub fn trade_record_login(record: &[u8]) -> Result<u64> {
 }
 
 /// High-level fields for a market/pending trade request. String fields are
-/// UTF-16LE; the symbol occupies the `currency` span. Unlisted fields are zero.
+/// UTF-16LE; the symbol occupies the `symbol` field. Unlisted fields are zero.
 #[derive(Debug, Clone, Default)]
 pub struct MarketTradeFields {
+    /// Request identifier (`request_id`).
     pub request_id: i32,
+    /// Request action code (`trade_type`); the browser layer uses 1-4 for market
+    /// execution, 5 for placing a pending order, 6 and 7 for modifying a
+    /// position or an order, and 8 for cancelling an order.
     pub trade_type: i32,
+    /// Trading account login (`login`).
     pub login: u64,
+    /// Symbol name, written as UTF-16LE in 64 bytes (`symbol`).
     pub symbol: String,
+    /// Volume in wire units of 1e-8 lot (`volume_units`).
     pub volume_units: u64,
+    /// Number of price digits of the symbol (`digits`).
     pub digits: i32,
+    /// Order type code (`order_type`): 0 buy and 1 sell, or 2-7 for the pending
+    /// kinds.
     pub order_type: i32,
+    /// Fill policy code (`fill_policy`).
     pub fill_policy: i32,
+    /// Expiration type code (`expiration_type`).
     pub expiration_type: i32,
+    /// Order price (`price`).
     pub price: f64,
+    /// Stop-loss price (`stop_loss`).
     pub stop_loss: f64,
+    /// Take-profit price (`take_profit`).
     pub take_profit: f64,
+    /// Price deviation allowance, written as given (`deviation`).
     pub deviation: u64,
+    /// Expert identifier (`expert_id`).
     pub expert_id: i64,
+    /// Trade comment, written as UTF-16LE in 64 bytes and truncated to 32 units
+    /// (`comment`).
     pub comment: String,
+    /// Ticket of the pending order being changed or cancelled (`order_ticket`).
     pub order_ticket: i64,
+    /// Ticket of the position being changed or closed (`position_ticket`).
     pub position_ticket: i64,
+    /// Ticket of the opposite position for a close-by (`opposite_position_ticket`).
     pub opposite_position_ticket: i64,
+    /// Limit price of a stop-limit order (`stop_limit_price`).
     pub stop_limit_price: f64,
+    /// Expiration time in seconds on the broker server clock; the browser layer
+    /// writes the UTC expiry plus the server clock offset (`expiration_time`).
     pub expiration_time: i64,
+    /// Placed-type code (`placed_type`).
     pub placed_type: i32,
 }
 
 /// Build the canonical 800-byte trade record from high-level fields.
+///
+/// # Errors
+///
+/// Never fails at present; the `Result` is part of the signature so that
+/// validation can be added without changing it.
 pub fn build_trade_record(f: &MarketTradeFields) -> Result<Vec<u8>> {
     let mut out = vec![0u8; 800];
     out[0..4].copy_from_slice(&f.request_id.to_le_bytes());
@@ -280,6 +351,13 @@ pub fn build_trade_record(f: &MarketTradeFields) -> Result<Vec<u8>> {
 }
 
 /// Build the signed trade payload: `0x00` + record + TLV 85 (HMAC-SHA256).
+///
+/// The TLV is the tag byte `85`, an `i32` length of 32, then the HMAC-SHA256 of
+/// the record under `signing_key`, for 838 bytes in total.
+///
+/// # Errors
+///
+/// Returns an error if `record` is not exactly 800 bytes long.
 pub fn make_signed_trade_payload(record: &[u8], signing_key: &[u8; 32]) -> Result<Vec<u8>> {
     if record.len() != 800 {
         return Err(ProtocolError::new("expected 800-byte record"));
@@ -372,23 +450,38 @@ mod tests {
 /// tail preserved within its stride.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TradeUpdateRecord {
+    /// The 152-byte transaction block.
     pub transaction: Vec<u8>,
+    /// The 800-byte echoed trade request record.
     pub request: Vec<u8>,
+    /// The 260-byte result block.
     pub result: Vec<u8>,
+    /// Bytes of the record beyond the 1212-byte base; empty when the stride is
+    /// exactly 1212.
     pub tail: Vec<u8>,
 }
 
+/// A parsed command-55 subtype-35 trade update body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TradeUpdate35 {
+    /// Record count declared in the body (always positive).
     pub count: i32,
+    /// Size in bytes of each record, at least 1212.
     pub stride: usize,
+    /// The records, `count` of them.
     pub records: Vec<TradeUpdateRecord>,
 }
 
 /// Parse a command-55 subtype-35 body: `u8 subtype(35) || i32 count`, then
 /// `count` fixed records of `stride = (remaining / count)` bytes, each split
-/// into transaction[152] + request[800] + result[260] + tail. The 1212-byte
+/// into `transaction[152] + request[800] + result[260] + tail`. The 1212-byte
 /// base excludes the count word.
+///
+/// # Errors
+///
+/// Returns an error if the body is shorter than 5 bytes, the subtype is not 35,
+/// the count is not positive, the remaining bytes do not divide evenly by the
+/// count, or the resulting stride is below 1212 bytes.
 pub fn parse_trade_update_35(body: &[u8]) -> Result<TradeUpdate35> {
     if body.len() < 5 {
         return Err(ProtocolError::new(

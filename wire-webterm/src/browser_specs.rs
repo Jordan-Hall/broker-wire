@@ -1,8 +1,12 @@
-//! Full command-18 records bound to an immutable catalog selection.
+//! Strict [`CMD_SYMBOL_INFO`](crate::protocol::CMD_SYMBOL_INFO) (command 18) request builder and decoder.
+//!
+//! Full command-18 records are validated against an immutable symbol catalog selection.
 use crate::browser_reads::fixed_text;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+/// Catalog-bound builder and validator for a [`CMD_SYMBOL_INFO`](crate::protocol::CMD_SYMBOL_INFO) request/response pair.
+#[derive(Debug)]
 pub struct SpecRead {
     requested: Vec<crate::browser_catalog::CatalogSymbol>,
 }
@@ -41,6 +45,15 @@ struct Specs {
 }
 
 impl SpecRead {
+    /// Validates a JSON array of 1 to 64 unique symbol names against a compressed
+    /// [`CMD_SYMBOLS`](crate::protocol::CMD_SYMBOLS) catalog and records their expected identity metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `names_json` exceeds 8,192 bytes or is not a valid
+    /// JSON array of strings, if fewer than 1 or more than 64 symbols are
+    /// selected, if [`crate::browser_catalog::compressed_catalog`] rejects
+    /// `catalog`, or if any requested symbol is unknown or duplicated.
     pub fn new(catalog: &[u8], names_json: &str) -> Result<Self, String> {
         if names_json.len() > 8192 {
             return Err("Symbol selection exceeds maximum".into());
@@ -65,6 +78,8 @@ impl SpecRead {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { requested })
     }
+    /// Builds the [`CMD_SYMBOL_INFO`](crate::protocol::CMD_SYMBOL_INFO) request body:
+    /// a little-endian `u32` count followed by the selected symbol ids.
     pub fn request(&self) -> Vec<u8> {
         let mut body = (self.requested.len() as u32).to_le_bytes().to_vec();
         for symbol in &self.requested {
@@ -72,6 +87,18 @@ impl SpecRead {
         }
         body
     }
+    /// Validates a [`CMD_SYMBOL_INFO`](crate::protocol::CMD_SYMBOL_INFO) response body against the
+    /// bound catalog selection and serializes the decoded specifications as compact JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `body` length or record stride (`1896..=8192` bytes
+    /// per record) is invalid, if the record count does not match the selection,
+    /// if any record has an unrequested, duplicated, or mismatched symbol id,
+    /// name, digits, or calculation mode, if text fields fail validation, if
+    /// floating-point fields are negative or non-finite, if `point` is
+    /// non-positive or disagrees with the catalog point, if volume bounds are
+    /// invalid (`min > max` or `step == 0`), or if JSON serialization fails.
     pub fn json(&self, body: &[u8]) -> Result<String, String> {
         if body.len() < 4 || body.len() > 4 + 64 * 8192 {
             return Err("Symbol specification length invalid".into());

@@ -9,6 +9,13 @@ documentation = "https://docs.rs/broker-wire-openapi"
 readme = "README.md"
 keywords = ["protobuf", "trading", "broker", "protocol", "finance"]
 categories.workspace = true
-description = "Zero-dependency protobuf Open API broker wire client and framing codec"
+description = "broker-wire family: zero-dependency cTrader Open API-compatible protobuf/TLS client and framing codec"
+
+[lints]
+workspace = true
 
 [dependencies]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

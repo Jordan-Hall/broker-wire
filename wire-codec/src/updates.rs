@@ -7,13 +7,17 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What happened to a record in a pushed transaction.
 pub enum Change {
+    /// The record was added.
     Add,
+    /// The record was modified.
     Update,
+    /// The record was removed.
     Delete,
 }
 
-fn transaction(r: &mut Reader) -> Result<Change> {
+fn transaction(r: &mut Reader<'_>) -> Result<Change> {
     let bytes = r.take(152)?;
     match i32::from_le_bytes(bytes[4..8].try_into().unwrap()) {
         0 => Ok(Change::Add),
@@ -26,28 +30,54 @@ fn transaction(r: &mut Reader) -> Result<Change> {
 }
 
 #[derive(Debug, Clone)]
+/// A decoded command-55 push.
 pub enum Update {
+    /// Symbol definitions (kind 7).
     Symbols(Vec<Symbol>),
+    /// Account state records (kind 19).
     Account(Vec<AccountState>),
+    /// Order changes (kind 31), each with its change type.
     Orders(Vec<(Change, Order)>),
+    /// Position changes (kind 33).
     Positions(Vec<PositionChange>),
+    /// Any other kind; its body is not decoded.
     Other,
 }
 
 #[derive(Debug, Clone)]
+/// One position transaction from a kind-33 update.
 pub struct PositionChange {
+    /// Whether the position was added, updated or deleted.
     pub change: Change,
+    /// The deal (execution) record of the transaction.
     pub deal: Deal,
+    /// The resulting position record (the second record of the transaction).
     pub position: Deal,
+    /// `(balance, credit)` read from the attached account record, present only
+    /// for an [`Change::Add`] with a non-zero deal ticket. A present
+    /// `(0.0, 0.0)` is a real value.
     pub balance: Option<(f64, f64)>,
+    /// Additional deal records attached to the transaction (for example a
+    /// close-by execution).
     pub related_deals: Vec<Deal>,
+    /// Additional position records attached to the transaction.
     pub related_positions: Vec<Deal>,
 }
 
+/// Decode a command-55 push body with no record-count budget.
+///
+/// The first byte selects the kind: 7 symbols, 19 account, 31 orders, 33
+/// positions; any other kind decodes to [`Update::Other`] without inspecting
+/// the rest.
+///
+/// # Errors
+///
+/// Returns an error if the data is truncated, a count is invalid, a transaction
+/// action is unknown, a record fails to parse, or bytes trail the last record.
 pub fn decode_update(bytes: &[u8]) -> Result<Update> {
     decode_update_bounded(bytes, usize::MAX)
 }
-fn count(r: &mut Reader, stride: usize, budget: &mut usize) -> Result<usize> {
+fn count(r: &mut Reader<'_>, stride: usize, budget: &mut usize) -> Result<usize> {
     let count = r.count(stride)?;
     *budget = budget
         .checked_sub(count)

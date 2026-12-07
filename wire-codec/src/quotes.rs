@@ -2,19 +2,20 @@
 //!
 //! Both are sequences of bit-packed records terminated by a strict byte
 //! boundary. The layouts differ in field order and interpretation, and several
-//! behaviours mirror the observed consumer rather than an idealized grammar:
+//! behaviours follow the MT5-compatible wire format rather than an idealized
+//! grammar:
 //!
 //! * command 50 orders symbol/seconds/mask; command 51 orders symbol/mask/seconds.
 //! * snapshot field 27 is read before field 26 (`SNAPSHOT_ORDER`).
 //! * snapshot fields 9..15 and 17 are unsigned; the rest are signed.
-//! * `compatibility_time_ms` is projected only when mask bit 26 is set — a
-//!   documented consumer defect, preserved here.
+//! * `compatibility_time_ms` is projected from the seconds field only when mask
+//!   bit 26 is set, and is zero otherwise.
 //! * command 51 reads mask bits 62 and 63 twice (as an extension, then again as
 //!   an additional mask).
 //!
 //! Encode/decode use deliberately mismatched widths in a few places (symbol id
 //! written at 32 and read as signed 32; seconds written at the default 64).
-//! These are mirrored, not harmonized.
+//! These widths are kept as the wire format has them, not harmonized.
 
 use std::collections::BTreeMap;
 
@@ -23,7 +24,9 @@ use crate::error::{ProtocolError, Result};
 
 const U64: u128 = (1u128 << 64) - 1;
 
-/// Live-tick fields: (bit, name, storage width, signed).
+/// Live-tick (command 50) fields in mask-bit order: `(bit, name, storage width
+/// in bits, signed)`. A field is present when its mask bit is set; names
+/// beginning `opaque_` have no interpreted meaning.
 pub const LIVE_FIELDS: [(u32, &str, usize, bool); 9] = [
     (0, "bid_integer", 64, true),
     (1, "ask_integer", 64, true),
@@ -36,13 +39,14 @@ pub const LIVE_FIELDS: [(u32, &str, usize, bool); 9] = [
     (8, "fractional_volume", 64, false),
 ];
 
-/// Snapshot field read order: 0..=25, then 27, then 26, then 28..=40.
+/// Snapshot (command 51) field read order: 0..=25, then 27, then 26, then
+/// 28..=40. Each present field is 64 bits wide.
 pub const SNAPSHOT_ORDER: [u32; 41] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     27, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
 ];
 
-/// Snapshot field read order as a `Vec` (retained for compatibility).
+/// [`SNAPSHOT_ORDER`] as a `Vec`.
 pub fn snapshot_order() -> Vec<u32> {
     SNAPSHOT_ORDER.to_vec()
 }
@@ -60,10 +64,16 @@ fn wrap_i64(x: i128) -> i128 {
 /// the command-51 second reading of bits 62/63.
 #[derive(Debug, Clone, Default)]
 pub struct QuoteInput {
+    /// Symbol id, written as a packed 32-bit value.
     pub symbol_id: i128,
+    /// Timestamp in whole seconds, written as a packed 64-bit value.
     pub seconds: i128,
+    /// Presence mask: bit `n` set means field `n` is encoded.
     pub mask: u64,
+    /// Field values by bit index; every bit set in `mask` needs an entry.
     pub values: BTreeMap<u32, i128>,
+    /// Command 51 only: the second values for bits 62 and 63, needed when the
+    /// corresponding mask bit is set.
     pub additional_masks: BTreeMap<u32, i128>,
 }
 
@@ -77,6 +87,14 @@ impl QuoteInput {
 }
 
 /// Encode a single quote record (command 50 or 51).
+///
+/// The output is bit-packed and padded to a byte boundary.
+///
+/// # Errors
+///
+/// Returns an error if `command` is not 50 or 51, if a field selected by the
+/// mask (or an additional mask) has no value in `rec`, or if a value does not
+/// fit its packed width.
 pub fn encode_quote(rec: &QuoteInput, command: u8) -> Result<Vec<u8>> {
     if command != 50 && command != 51 {
         return Err(ProtocolError::new("quote command must be 50 or 51"));
@@ -127,35 +145,60 @@ pub fn encode_quote(rec: &QuoteInput, command: u8) -> Result<Vec<u8>> {
 /// One decoded quote record. Field presence follows the command and mask.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuoteRow {
+    /// Source command: 50 (live tick) or 51 (snapshot).
     pub command: u8,
+    /// Symbol id (signed 32-bit on the wire).
     pub symbol_id: i128,
+    /// Timestamp in whole seconds.
     pub seconds: i128,
+    /// Presence mask as read from the record.
     pub mask: u64,
     /// command 50: present live fields in `LIVE_FIELDS` order.
     pub live: Vec<(&'static str, i128)>,
+    /// Command 50 only: `seconds * 1000` plus the millisecond component
+    /// (field 6, zero when absent), wrapped to 64-bit signed.
     pub time_ms: Option<i128>,
+    /// Command 50 only: combined volume `whole * 100_000_000 + fractional`
+    /// (fields 3 and 8), present when either mask bit is set.
     pub volume_units: Option<i128>,
     /// command 51: present snapshot fields in read order.
     pub fields: Vec<(u32, i128)>,
+    /// Command 51 only: `seconds * 1000` when mask bit 26 is set, otherwise 0.
     pub compatibility_time_ms: Option<i128>,
+    /// Present high-bit fields (bit 9 and up for command 50, bit 41 and up for
+    /// command 51), unsigned, in ascending bit order.
     pub extensions: Vec<(u32, i128)>,
     /// command 51 only.
     pub additional_masks: Option<Vec<(u32, i128)>>,
+    /// Bits consumed by the record before byte-boundary padding.
     pub bits_before_padding: usize,
+    /// Number of padding bits that ended the record.
     pub padding_count: usize,
+    /// Value of those padding bits.
     pub padding_value: u64,
 }
 
 impl QuoteRow {
+    /// Value of the live field called `name`, if present (command 50).
     pub fn live_get(&self, name: &str) -> Option<i128> {
         self.live.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
     }
+    /// Value of snapshot field `bit`, if present (command 51).
     pub fn field_get(&self, bit: u32) -> Option<i128> {
         self.fields.iter().find(|(b, _)| *b == bit).map(|(_, v)| *v)
     }
 }
 
 /// Decode a run of quote records for command 50 or 51.
+///
+/// Decoding continues until the data is exhausted. At most 5,000 records and
+/// 64 KiB of input are accepted.
+///
+/// # Errors
+///
+/// Returns an error if `command` is not 50 or 51, the input is over 64 KiB,
+/// there are more than 5,000 records, a record is truncated, or the
+/// byte-boundary padding is invalid.
 pub fn decode_quotes(data: &[u8], command: u8) -> Result<Vec<QuoteRow>> {
     decode_quotes_bounded(data, command, 5_000)
 }
@@ -272,13 +315,24 @@ pub(crate) fn decode_quotes_bounded(
 /// on the wire but suppressed by this view.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompatQuote {
+    /// Bid price, if any tick has supplied a nonzero one.
     pub bid: Option<f64>,
+    /// Ask price, if any tick has supplied a nonzero one.
     pub ask: Option<f64>,
+    /// Last-trade price, if any tick has supplied a nonzero one.
     pub last: Option<f64>,
+    /// Combined volume units from the latest tick that carried a nonzero one.
     pub volume_units: Option<i128>,
+    /// Timestamp in milliseconds of the latest tick applied.
     pub time_ms: Option<i128>,
 }
 
+/// Apply a decoded live tick (`tick`, command 50) on top of `previous`.
+///
+/// `bid`, `ask` and `last` are replaced by `value / 10^digits` only when the
+/// tick's integer value is nonzero; likewise `volume_units` for a nonzero
+/// volume. `time_ms` always takes the tick's value (which is `None` for a row
+/// that is not a live tick).
 pub fn compatibility_quote_update(
     previous: &CompatQuote,
     tick: &QuoteRow,

@@ -29,18 +29,32 @@ use crate::login::{LoginValues, make_sync_request};
 use crate::metadata::environment_metadata;
 use zeroize::{Zeroize, Zeroizing};
 
+/// Current stage of a [`Handshake`] state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    /// Initial state before [`Handshake::hello`] has been called.
     Init,
+    /// Hello frame produced; awaiting the server's challenge via [`Handshake::on_challenge`].
     HelloSent,
+    /// Server challenge accepted; ready for [`Handshake::auth`].
     ChallengeReceived,
+    /// Authentication frame produced; awaiting the reply via [`Handshake::on_auth_result`].
     AuthSent,
+    /// Server returned status `1003`; awaiting [`Handshake::certificate_continuation`].
     CertificateRequired,
+    /// Session cipher initialized and keys derived; ready for [`Handshake::sync`].
     SessionKeysReady,
+    /// Synchronization request produced; send cipher can be retrieved via [`Handshake::take_send_cipher`].
     SyncSent,
+    /// Terminal error state; password and derived key material have been wiped.
     Failed,
 }
 
+/// Offline state machine driving the hello, authentication, optional
+/// certificate continuation, and initial synchronization request.
+///
+/// Secrets are zeroized on failure or drop. Its `Debug` output prints only the
+/// current [`Phase`] and build numbers.
 pub struct Handshake {
     login: u64,
     password: Zeroizing<String>,
@@ -55,12 +69,23 @@ pub struct Handshake {
     auth_result: Option<AuthResult>,
 }
 
+impl std::fmt::Debug for Handshake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handshake")
+            .field("phase", &self.phase)
+            .field("client_build", &self.client_build)
+            .field("server_build", &self.server_build)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Handshake {
     /// Start a handshake; the device id defaults to the login's hardware id.
     pub fn new(login: u64, password: &str, client_build: u16) -> Self {
         Self::with_device_id(login, password, client_build, hardware_id(login))
     }
 
+    /// Start a handshake with an explicit 16-byte `device_id`.
     pub fn with_device_id(
         login: u64,
         password: &str,
@@ -82,15 +107,22 @@ impl Handshake {
         }
     }
 
+    /// Current handshake [`Phase`].
     pub fn phase(&self) -> Phase {
         self.phase
     }
+
+    /// Derived session key bytes once [`Handshake::on_auth_result`] has succeeded.
     pub fn session_key(&self) -> Option<&[u8]> {
         self.session_key.as_ref().map(|key| key.as_slice())
     }
+
+    /// Derived 32-byte trade signing key, if TLV 27 was present in the authentication result.
     pub fn trade_key(&self) -> Option<&[u8; 32]> {
         self.trade_key.as_deref()
     }
+
+    /// Server build number reported in the authentication result, once received.
     pub fn server_build(&self) -> Option<i16> {
         self.server_build
     }
@@ -127,6 +159,10 @@ impl Handshake {
     }
 
     /// Step 1 — the hello (command 0) request frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if the handshake is not in [`Phase::Init`].
     pub fn hello(&mut self, nonce_byte: u8, random_word: u32, sequence: u16) -> Result<Frame> {
         self.expect(Phase::Init)?;
         let f = make_hello(
@@ -142,6 +178,12 @@ impl Handshake {
     }
 
     /// Step 2 — consume the plaintext challenge reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::HelloSent`], if
+    /// `plaintext` is malformed, or if the challenge status is non-zero.
+    /// Parse and rejection errors wipe secrets and transition to [`Phase::Failed`].
     pub fn on_challenge(&mut self, plaintext: &[u8]) -> Result<()> {
         self.expect(Phase::HelloSent)?;
         let reply = parse_challenge(plaintext).map_err(|e| self.fail(e))?;
@@ -157,6 +199,11 @@ impl Handshake {
     }
 
     /// Step 3 — the authentication (command 1) request frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::ChallengeReceived`] or if
+    /// no server challenge is stored.
     pub fn auth(
         &mut self,
         client_challenge: &[u8; 16],
@@ -184,6 +231,13 @@ impl Handshake {
     /// Step 4 — consume the plaintext authentication result: derive the session
     /// key (TLV 7) and optional trade key (TLV 27). Status 1003 requires a
     /// provisioned certificate before sync; no successful reply implies Ready.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::AuthSent`], if the reply
+    /// is malformed or carries a status other than `0` or `1003`, if
+    /// `server_build` is non-positive, or if TLV 7 is missing or invalid.
+    /// Failures after phase checking wipe secrets and transition to [`Phase::Failed`].
     pub fn on_auth_result(&mut self, plaintext: &[u8]) -> Result<()> {
         self.expect(Phase::AuthSent)?;
         let result = parse_auth_result(plaintext).map_err(|e| self.fail(e))?;
@@ -241,6 +295,12 @@ impl Handshake {
     /// The caller handles key access/signing; this codec does not enroll,
     /// parse PFX, or verify ownership of a certificate. No reply wait is
     /// invented: the covered profile sends sync next on the same TX cipher.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::CertificateRequired`], if
+    /// `signature` or `certificate_der` is empty, or if the session cipher is
+    /// not initialized.
     pub fn certificate_continuation(
         &mut self,
         signature: &[u8],
@@ -264,6 +324,11 @@ impl Handshake {
     }
 
     /// Exact challenge bytes an external certificate signer must sign.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::CertificateRequired`] or
+    /// if no server challenge is stored.
     pub fn certificate_challenge(&self) -> Result<&[u8; 16]> {
         self.expect(Phase::CertificateRequired)?;
         self.server_challenge
@@ -277,6 +342,11 @@ impl Handshake {
     }
 
     /// Bind observed challenge answers to this authenticated connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::SessionKeysReady`] or if
+    /// required handshake metadata is missing.
     pub fn login_values(&self, answer28: u64, answer35: u64) -> Result<LoginValues> {
         self.expect(Phase::SessionKeysReady)?;
         Ok(crate::login::login_value_wrapper(
@@ -293,6 +363,11 @@ impl Handshake {
     }
 
     /// Transfer the TX cipher after synchronization without resetting its state.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::SyncSent`] or if the
+    /// send cipher was already transferred.
     pub fn take_send_cipher(&mut self) -> Result<SessionCipher> {
         self.expect(Phase::SyncSent)?;
         self.session_cipher
@@ -301,6 +376,11 @@ impl Handshake {
     }
 
     /// Send command 12 with locally resolved login values and environment metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not in [`Phase::SessionKeysReady`] or if
+    /// the session cipher is not initialized.
     pub fn sync(
         &mut self,
         unix_seconds: i64,

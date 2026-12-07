@@ -1,21 +1,29 @@
 //! Account, symbol, quote, position, deal and candle decoders.
 //!
 //! Times in these records are the server's clock, as sent. The account frame
-//! carries the server's offset from UTC (`Account::timezone_shift_seconds`);
-//! The session converts to UTC at its edge.
+//! carries the server's offset from UTC ([`Account::timezone_shift_seconds`]);
+//! the session converts to UTC at its edge.
 
 use crate::protocol::{LOT_MULTIPLIER, ORDER_REC_SIZE, QUOTE_SIZE, from_utf16_le};
 use flate2::read::ZlibDecoder;
 use std::collections::HashMap;
 use std::io::Read;
 
+/// Account state from the account frame ([`parse_account`]).
 #[derive(Debug, Clone, Default)]
 pub struct Account {
+    /// The account's login number (supplied by the caller, not read from the frame).
     pub login: u64,
+    /// Balance in the account currency.
     pub balance: f64,
+    /// Equity in the account currency; falls back to [`balance`](Self::balance)
+    /// when the frame reports zero.
     pub equity: f64,
+    /// Account currency code, for example `USD`.
     pub currency: String,
+    /// Trade server name; the caller's own server name if the frame omits it.
     pub server: String,
+    /// Account leverage as sent (the `N` of `1:N`).
     pub leverage: u16,
     /// Seconds the server clock runs ahead of UTC. Candles, deals and
     /// positions carry server-clock times.
@@ -25,30 +33,53 @@ pub struct Account {
     pub daylight_mode: u8,
 }
 
+/// A tradable instrument, from the symbol list ([`parse_symbol_list`]) and,
+/// once read, its full specification ([`parse_symbol_info`]).
 #[derive(Debug, Clone, Default)]
 pub struct Symbol {
+    /// Symbol name as the broker spells it.
     pub name: String,
+    /// The server's numeric id for the symbol, used in subscriptions and
+    /// quote records.
     pub id: u32,
+    /// Number of decimal places in the symbol's prices.
     pub digits: u32,
+    /// Smallest price increment. From the symbol list this is derived as
+    /// `10^-digits` (or `1.0` when `digits` is 0); from the full
+    /// specification it is the value the server sent.
     pub point: f64,
     /// As the server sends it, in the profit currency; zero for most
     /// instruments, whose tick value follows from contract size and tick size.
     pub tick_size: f64,
+    /// Value of one tick for one lot, as the server sends it; may be zero
+    /// (see [`tick_size`](Self::tick_size)).
     pub tick_value: f64,
+    /// Units of the instrument in one lot.
     pub contract_size: f64,
+    /// Minimum order volume, in lots.
     pub min_volume: f64,
+    /// Volume increment, in lots.
     pub volume_step: f64,
+    /// Maximum order volume, in lots.
     pub max_volume: f64,
     /// Instrument margin calculation mode: 0 forex, 2 CFD, 4 CFD leverage, 5 forex no
     /// leverage, and so on.
     pub calc_mode: u32,
+    /// Base currency code of the instrument.
     pub base_currency: String,
+    /// Currency in which profit is calculated.
     pub profit_currency: String,
+    /// Currency in which margin is calculated.
     pub margin_currency: String,
+    /// Trading-permission mode, as the server sends it.
     pub trade_mode: u32,
+    /// Order execution mode, as the server sends it.
     pub execution_mode: u32,
+    /// Bit mask of allowed order-filling policies, as the server sends it.
     pub filling_flags: u32,
+    /// Minimum distance for stop levels, as the server sends it.
     pub stops_level: u32,
+    /// Distance within which orders cannot be modified, as the server sends it.
     pub freeze_level: u32,
     /// True once the full specification (`CMD_SYMBOL_INFO`) has been read.
     /// The symbol list alone carries only the name, digits, id and
@@ -56,48 +87,77 @@ pub struct Symbol {
     pub full: bool,
 }
 
+/// A bid/ask quote for one symbol.
 #[derive(Debug, Clone, Default)]
 pub struct Quote {
+    /// Symbol name.
     pub symbol: String,
+    /// The server's numeric symbol id.
     pub symbol_id: u32,
+    /// Bid price, already scaled by the symbol's digits.
     pub bid: f64,
+    /// Ask price, already scaled by the symbol's digits.
     pub ask: f64,
+    /// Milliseconds since the Unix epoch. [`parse_quotes`] stamps the local
+    /// clock at decode time; [`parse_tick_stats`] carries the server clock.
     pub time_ms: i64,
 }
 
+/// An open position ([`position_at`]).
 #[derive(Debug, Clone, Default)]
 pub struct Position {
+    /// Position ticket.
     pub ticket: i64,
     /// Client strategy tag (magic identifier) at byte offset 172 in the position record.
     pub magic: i64,
+    /// Symbol name.
     pub symbol: String,
+    /// Direction as sent: `0` buy, `1` sell.
     pub side: u32,
+    /// Volume in lots.
     pub volume: f64,
+    /// Open price.
     pub price: f64,
+    /// Stop-loss price, `0.0` when none.
     pub sl: f64,
+    /// Take-profit price, `0.0` when none.
     pub tp: f64,
+    /// Floating profit as sent.
     pub profit: f64,
+    /// Accumulated swap as sent.
     pub swap: f64,
+    /// Commission as sent.
     pub commission: f64,
-    /// Server clock.
+    /// Open time in seconds, server clock.
     pub time: i64,
+    /// Position comment.
     pub comment: String,
 }
 
+/// A pending order ([`order_at`]).
 #[derive(Debug, Clone, Default)]
 pub struct Order {
+    /// Order ticket.
     pub ticket: i64,
     /// Client strategy tag (magic identifier) at byte offset 224 in the order record.
     pub magic: i64,
+    /// Symbol name.
     pub symbol: String,
+    /// Order type as sent by the server.
     pub kind: u32,
+    /// Volume in lots.
     pub volume: f64,
+    /// Order price.
     pub price: f64,
+    /// Stop-loss price, `0.0` when none.
     pub sl: f64,
+    /// Take-profit price, `0.0` when none.
     pub tp: f64,
     /// Setup time, on the server clock until the session shifts it.
     pub time: i64,
+    /// Order comment.
     pub comment: String,
+    /// Limit price of a stop-limit order, as sent.
     pub stop_limit: f64,
     /// Broker expiration policy: GTC, day, specified, or specified day.
     pub expiration_type: u32,
@@ -105,51 +165,78 @@ pub struct Order {
     pub expiry: i64,
 }
 
-/// Deal entry: how a deal changed its position.
+/// Deal entry: the deal opened a position.
 pub const ENTRY_IN: u32 = 0;
+/// Deal entry: the deal closed a position (or part of one).
 pub const ENTRY_OUT: u32 = 1;
+/// Deal entry: the deal flipped a position to the opposite direction.
 pub const ENTRY_INOUT: u32 = 2;
+/// Deal entry: the deal closed a position by an opposite one.
 pub const ENTRY_OUT_BY: u32 = 3;
 
+/// One executed deal from the history ([`parse_deals`]).
 #[derive(Debug, Clone, Default)]
 pub struct Deal {
+    /// Deal ticket.
     pub ticket: i64,
+    /// Ticket of the order that produced the deal.
     pub order: i64,
     /// The position this deal opened, changed or closed.
     pub position: i64,
+    /// Client strategy tag (magic identifier) of the deal.
     pub magic: i64,
+    /// Symbol name.
     pub symbol: String,
     /// Execution deal type: 0 buy, 1 sell, 2 balance, 3 credit and so on.
     pub kind: u32,
     /// `ENTRY_IN`, `ENTRY_OUT`, `ENTRY_INOUT` or `ENTRY_OUT_BY`.
     pub entry: u32,
+    /// Volume in lots.
     pub volume: f64,
     /// Execution price.
     pub price: f64,
+    /// Stop-loss price at execution, `0.0` when none.
     pub sl: f64,
+    /// Take-profit price at execution, `0.0` when none.
     pub tp: f64,
+    /// Realised profit as sent.
     pub profit: f64,
+    /// Commission as sent (offset unconfirmed, see [`DEAL_REC_SIZE`]).
     pub commission: f64,
+    /// Swap as sent.
     pub swap: f64,
+    /// Contract size of the symbol at the time of the deal.
     pub contract_size: f64,
     /// Seconds on the server clock.
     pub time: i64,
     /// Milliseconds on the server clock.
     pub time_ms: i64,
+    /// Deal comment.
     pub comment: String,
 }
 
+/// One OHLC bar ([`parse_candles`]).
 #[derive(Debug, Clone, Default)]
 pub struct Candle {
-    /// Server clock.
+    /// Bar open time in seconds, server clock.
     pub time: i64,
+    /// Open price.
     pub open: f64,
+    /// High price.
     pub high: f64,
+    /// Low price.
     pub low: f64,
+    /// Close price.
     pub close: f64,
+    /// Volume as sent.
     pub volume: f64,
 }
 
+/// Decodes the account frame body (`CMD_ACCOUNT`).
+///
+/// `login` and `server` come from the caller; `server` is used only when the
+/// frame carries none. A body that is too short never fails: the missing
+/// fields decode as zero or empty.
 pub fn parse_account(body: &[u8], login: u64, server: &str) -> Account {
     // u8, i32, i32, f64, f64, w32, u32, u32, w128, u16, w64, w128, i32, u8, ...
     let mut o = 0usize;
@@ -230,6 +317,12 @@ fn u64_at(b: &[u8]) -> u64 {
 /// u32 id, w128 path, u32 calculation mode, 64 bytes, 2 bytes.
 pub const SYMBOL_LIST_REC_SIZE: usize = 526;
 
+/// Decodes a `CMD_SYMBOLS` body into symbols keyed by name.
+///
+/// The body is a 4-byte prefix followed by a zlib stream holding the list read
+/// by [`parse_symbol_list`]. A body of 4 bytes or fewer yields an empty map; if
+/// zlib decoding fails, a raw-deflate decode is tried and its (possibly
+/// zero-padded) output is parsed instead.
 pub fn parse_symbols(body: &[u8]) -> HashMap<String, Symbol> {
     let compressed = if body.len() > 4 {
         &body[4..]
@@ -247,6 +340,10 @@ pub fn parse_symbols(body: &[u8]) -> HashMap<String, Symbol> {
 }
 
 /// The decompressed symbol list: u32 count, then fixed-size records.
+///
+/// Returns symbols keyed by name with only the name, digits, point, id and
+/// calculation mode filled in ([`Symbol::full`] is `false`). Records with an
+/// empty name are skipped and a truncated final record is ignored.
 pub fn parse_symbol_list(raw: &[u8]) -> HashMap<String, Symbol> {
     if raw.len() < 4 {
         return HashMap::new();
@@ -292,6 +389,9 @@ pub const SYMBOL_INFO_REC_SIZE: usize = 3068;
 /// instruments with five different contract sizes; the order of neighbouring
 /// fields of equal value on that server (tick value before tick size, volume
 /// minimum, maximum then step) follows the web terminal's own schema.
+///
+/// Records with an empty name are skipped. Every returned symbol has
+/// [`Symbol::full`] set. An empty or truncated body yields an empty vector.
 pub fn parse_symbol_info(body: &[u8]) -> Vec<Symbol> {
     if body.len() < 4 {
         return vec![];
@@ -349,6 +449,9 @@ pub fn parse_symbol_info(body: &[u8]) -> Vec<Symbol> {
 pub const TICK_STATS_REC_SIZE: usize = 274;
 
 /// Last quotes from a tick-statistics push. `time_ms` is the server clock.
+///
+/// Records whose symbol id is not in `symbols`, or whose bid or ask is not
+/// positive, are dropped. Prices are scaled by the symbol's digits.
 pub fn parse_tick_stats(body: &[u8], symbols: &HashMap<String, Symbol>) -> Vec<Quote> {
     let by_id: HashMap<u32, &Symbol> = symbols.values().map(|s| (s.id, s)).collect();
     body.as_chunks::<TICK_STATS_REC_SIZE>()
@@ -369,6 +472,12 @@ pub fn parse_tick_stats(body: &[u8], symbols: &HashMap<String, Symbol>) -> Vec<Q
         .collect()
 }
 
+/// Decodes a streamed quote push (`CMD_QUOTES`) into quotes.
+///
+/// Reads [`QUOTE_SIZE`]-byte records and ignores a short tail. Records whose
+/// symbol id is not in `symbols` are skipped. Prices are scaled by the
+/// symbol's digits and every quote's `time_ms` is the local clock at decode
+/// time.
 pub fn parse_quotes(body: &[u8], symbols: &HashMap<String, Symbol>) -> Vec<Quote> {
     let mut out = Vec::new();
     let mut p = 0;
@@ -395,7 +504,7 @@ pub fn parse_quotes(body: &[u8], symbols: &HashMap<String, Symbol>) -> Vec<Quote
     out
 }
 
-/// Fixed byte size of a single serialized position record.
+/// Fixed byte size of a single serialized position record (344 bytes).
 pub fn pos_size() -> usize {
     8 + 8
         + 4
@@ -424,6 +533,10 @@ pub fn pos_size() -> usize {
         + 4
 }
 
+/// Decodes the position section of a `CMD_POSITIONS` body: a `u32` count then
+/// that many [`pos_size`]-byte records.
+///
+/// Stops early at a truncated record, returning the positions read so far.
 pub fn parse_positions(body: &[u8]) -> Vec<Position> {
     if body.len() < 4 {
         return vec![];
@@ -443,6 +556,10 @@ pub fn parse_positions(body: &[u8]) -> Vec<Position> {
 }
 
 /// One 344-byte position record.
+///
+/// # Panics
+///
+/// Panics if `rec` is shorter than 252 bytes. Pass a full [`pos_size`] record.
 pub fn position_at(rec: &[u8]) -> Position {
     let ticket = i64_at(rec);
     let time = u32_at(&rec[16..]) as i64;
@@ -474,6 +591,11 @@ pub fn position_at(rec: &[u8]) -> Position {
     }
 }
 
+/// Decodes the pending orders of a `CMD_POSITIONS` body.
+///
+/// The orders follow the positions: a `u32` order count then that many
+/// [`ORDER_REC_SIZE`]-byte records. Returns an empty vector if the order
+/// section is missing and stops early at a truncated record.
 pub fn parse_orders(body: &[u8]) -> Vec<Order> {
     if body.len() < 4 {
         return vec![];
@@ -497,6 +619,11 @@ pub fn parse_orders(body: &[u8]) -> Vec<Order> {
 }
 
 /// One 356-byte order record.
+///
+/// # Panics
+///
+/// Panics if `rec` is shorter than 304 bytes. Pass a full [`ORDER_REC_SIZE`]
+/// record.
 pub fn order_at(rec: &[u8]) -> Order {
     // The web terminal's own order schema: u64 ticket, w32 external id,
     // w32 symbol, 7 x u32 (setup, expiry, done, type, filling, time type,
@@ -525,17 +652,30 @@ pub fn order_at(rec: &[u8]) -> Order {
 #[derive(Debug, Clone)]
 pub enum BookUpdate {
     /// An order added or changed (`removed` false) or gone.
-    Order { order: Order, removed: bool },
+    Order {
+        /// The order as the server now reports it.
+        order: Order,
+        /// True when the order no longer exists (action 2 in the push).
+        removed: bool,
+    },
     /// A position as it now is; volume 0 means it closed.
     Position(Position),
     /// Balance and credit after a deal that changed them.
-    Balance { balance: f64, credit: f64 },
+    Balance {
+        /// New account balance.
+        balance: f64,
+        /// New account credit.
+        credit: f64,
+    },
 }
 
 /// Read a command-10 push. Every item starts with u32 kind, u32, u32 action.
 /// Kind 0 carries an order (action 2 removes it); kind 2 a deal, the
 /// position after it and five f64 of account state (balance first, then
 /// credit), then a counted list of deals and one of positions.
+///
+/// Items that are neither orders (kind 0) nor deals (kind 2) are skipped. A
+/// truncated item ends the scan, returning the updates decoded so far.
 pub fn parse_book_updates(body: &[u8]) -> Vec<BookUpdate> {
     let mut out = Vec::new();
     if body.len() < 12 {
@@ -614,6 +754,9 @@ pub fn parse_book_updates(body: &[u8]) -> Vec<BookUpdate> {
 /// Commission was zero throughout, so its offset is unconfirmed.
 pub const DEAL_REC_SIZE: usize = 356;
 
+/// Decodes the deal section of a history reply (`CMD_DEALS`): a `u32` count
+/// then up to that many [`DEAL_REC_SIZE`]-byte records. The trailing order
+/// history is ignored, and a truncated final record is dropped.
 pub fn parse_deals(body: &[u8]) -> Vec<Deal> {
     if body.len() < 4 {
         return vec![];
@@ -650,6 +793,9 @@ pub fn parse_deals(body: &[u8]) -> Vec<Deal> {
         .collect()
 }
 
+/// Decodes a candle-history reply (`CMD_RATES`) as consecutive 48-byte bars:
+/// an `i32` time, open, high, low and close as `f64`, and an `i64` volume.
+/// A short tail is ignored.
 pub fn parse_candles(body: &[u8]) -> Vec<Candle> {
     let mut out = Vec::new();
     let mut o = 0;
@@ -667,6 +813,14 @@ pub fn parse_candles(body: &[u8]) -> Vec<Candle> {
     out
 }
 
+/// Decodes a `CMD_TRADE_EVENT` push: the outcome of a submitted trade.
+///
+/// The body is the echoed operation ([`OP_SIZE`](crate::protocol::OP_SIZE)
+/// bytes after a 4-byte prefix) followed by the result. Returns
+/// `(retcode, deal, order, volume, price, lots)`, where `volume` is the raw
+/// wire volume and `lots` is that volume divided by
+/// [`LOT_MULTIPLIER`]. Returns `None` if the
+/// body is too short to hold the result.
 pub fn parse_trade_event(body: &[u8]) -> Option<(u32, i64, i64, i64, f64, f64)> {
     let ap = 4 + crate::protocol::OP_SIZE;
     if body.len() < ap + 36 {

@@ -1,4 +1,7 @@
-//! Owned login-seed and command-10 mirror. Its presence does not grant execution authority.
+//! Owned login-seed and [`CMD_TRADE_UPDATES`](crate::protocol::CMD_TRADE_UPDATES) (command 10) book mirror.
+//!
+//! Buffers pre-seed push updates until the initial [`CMD_POSITIONS`](crate::protocol::CMD_POSITIONS)
+//! login snapshot arrives, then replays them in order. Its presence does not grant execution authority.
 use crate::browser_book::{BookOrder, BookPosition};
 use crate::browser_updates::{self, BookObservation};
 use serde::Serialize;
@@ -8,7 +11,7 @@ const MAX_BOOK: usize = 5000;
 const MAX_QUEUED: usize = 5000;
 const MAX_QUEUED_BYTES: usize = 4_194_304;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct State {
     seeded: bool,
     positions: BTreeMap<String, BookPosition>,
@@ -66,6 +69,12 @@ struct Balance {
     credit: f64,
 }
 
+/// Stateful mirror of positions, orders, and observed balance built from one
+/// command-4 login seed and subsequent command-10 push packets.
+///
+/// Any failure in [`Self::push`] or [`Self::seed`] permanently closes the
+/// mirror so callers can never observe a partially updated book.
+#[derive(Debug)]
 pub struct LiveBook {
     state: Option<State>,
 }
@@ -77,12 +86,23 @@ impl Default for LiveBook {
     }
 }
 impl LiveBook {
+    /// Permanently closes the mirror and drops all buffered and mirrored state.
     pub fn close(&mut self) {
         self.state = None;
     }
 
     // Moving the owned state out makes any failure discard the entire mirror.
     // A partial update can therefore never be observed after an error.
+    /// Decodes and applies a [`CMD_TRADE_UPDATES`](crate::protocol::CMD_TRADE_UPDATES) push packet,
+    /// or queues its observations if [`Self::seed`] has not yet been called.
+    ///
+    /// On error, the mirror is permanently closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the mirror is closed, if [`crate::browser_updates::decode`]
+    /// fails, if the pre-seed queue exceeds 5,000 observations or 4 MiB of raw
+    /// packet bytes, or if the seeded position or order count exceeds 5,000.
     pub fn push(&mut self, body: &[u8]) -> Result<(), String> {
         let mut state = self.state.take().ok_or("Live book is closed")?;
         let observations = browser_updates::decode(body)?;
@@ -105,6 +125,16 @@ impl LiveBook {
         self.state = Some(state);
         Ok(())
     }
+    /// Seeds the mirror once from a [`CMD_POSITIONS`](crate::protocol::CMD_POSITIONS) login snapshot
+    /// and replays any pre-seed queued observations in arrival order.
+    ///
+    /// On error, the mirror is permanently closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the mirror is closed, if it was already seeded, if
+    /// [`crate::browser_book::login_book`] rejects `body`, or if replaying
+    /// queued observations causes positions or orders to exceed 5,000 entries.
     pub fn seed(&mut self, body: &[u8]) -> Result<(), String> {
         let mut state = self.state.take().ok_or("Live book is closed")?;
         if state.seeded {
@@ -129,6 +159,12 @@ impl LiveBook {
         self.state = Some(state);
         Ok(())
     }
+    /// Serializes the current mirror view as compact JSON (`state: "awaiting-seed"`
+    /// before seeding, or `state: "seeded"` afterwards).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the mirror is closed or if JSON serialization fails.
     pub fn json(&self) -> Result<String, String> {
         let state = self.state.as_ref().ok_or("Live book is closed")?;
         let view = if state.seeded {

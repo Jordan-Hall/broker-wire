@@ -49,15 +49,28 @@ impl<'a> Record<'a> {
     }
 }
 
+/// Account terms from the fixed 4228-byte account-terms record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AccountTerms {
+    /// Deposit currency code.
     pub currency: String,
+    /// Decimal digits of the deposit currency.
     pub currency_digits: i32,
+    /// Accounting method code as sent by the broker.
     pub accounting_method: i32,
+    /// Margin mode code as sent by the broker.
     pub margin_mode: i32,
 }
 
 impl AccountTerms {
+    /// Parse the 4228-byte account-terms record.
+    ///
+    /// All integers and floats are little-endian; text is UTF-16LE up to the
+    /// first NUL.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bytes` is not exactly 4228 bytes long.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let r = Record::new(bytes, 4228)?;
         Ok(Self {
@@ -69,34 +82,65 @@ impl AccountTerms {
     }
 }
 
+/// A tradable symbol, combined from a 1952-byte symbol-info record and a
+/// 1228-byte symbol-group record.
+///
+/// Volumes are integer units of 1e-8 lot (so `100_000_000` is one lot).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Symbol {
+    /// Broker symbol id, as used in quote and trade messages.
     pub id: i32,
+    /// Symbol name.
     pub name: String,
+    /// Price decimal digits (validated to 0..=12 at parse time).
     pub digits: i32,
+    /// Smallest price increment.
     pub point: f64,
+    /// Contract size.
     pub contract_size: f64,
+    /// Minimum price change used for tick value.
     pub tick_size: f64,
+    /// Broker-reported value of one tick.
     pub tick_value: f64,
+    /// Profit currency code.
     pub profit_currency: String,
+    /// Base currency code.
     pub base_currency: String,
+    /// Margin currency code.
     pub margin_currency: String,
+    /// Calculation mode code as sent by the broker.
     pub calculation_mode: i32,
+    /// Execution mode code as sent by the broker.
     pub execution_mode: i32,
+    /// Trade mode code as sent by the broker.
     pub trade_mode: i32,
+    /// Allowed order-filling mode flags.
     pub filling_flags: i32,
+    /// Allowed order-type flags.
     pub order_flags: i32,
+    /// Minimum order volume, in 1e-8 lot units.
     pub volume_min: u64,
+    /// Maximum order volume, in 1e-8 lot units.
     pub volume_max: u64,
+    /// Volume step, in 1e-8 lot units.
     pub volume_step: u64,
+    /// Minimum stop distance level, as sent by the broker.
     pub stops_level: i32,
+    /// Freeze level, as sent by the broker.
     pub freeze_level: i32,
+    /// Initial margin requirement.
     pub initial_margin: f64,
+    /// Maintenance margin requirement.
     pub maintenance_margin: f64,
+    /// Eight margin rate values, in record order.
     pub margin_rates: [f64; 8],
+    /// Eight maintenance margin rate values, in record order.
     pub maintenance_margin_rates: [f64; 8],
+    /// Order expiration mode flags.
     pub expiration_flags: i32,
+    /// Margin flags.
     pub margin_flags: u32,
+    /// Margin charged for hedged positions.
     pub hedged_margin: f64,
     /// How the swap is quoted: 0 off, 1 points, 2 base currency, 3 margin
     /// currency, 4 deposit currency, 5 and 6 a yearly percent (current or
@@ -104,6 +148,7 @@ pub struct Symbol {
     pub swap_mode: i32,
     /// Swap per lot per night held long and short, in `swap_mode`'s unit.
     pub swap_long: f64,
+    /// Swap per lot per night held short, in `swap_mode`'s unit.
     pub swap_short: f64,
     /// Days in the year for the percent modes (360 or 365).
     pub swap_year_days: i32,
@@ -123,6 +168,12 @@ impl Symbol {
         self.swap_rates.iter().position(|r| *r == most)
     }
 
+    /// Build a symbol from its info record and group record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `info` is not exactly 1952 bytes, `group` is not
+    /// exactly 1228 bytes, or the digits value is outside 0..=12.
     pub fn parse(info: &[u8], group: &[u8]) -> Result<Self> {
         let r = Record::new(info, 1952)?;
         let g = Record::new(group, 1228)?;
@@ -167,27 +218,50 @@ impl Symbol {
     }
 }
 
+/// An order from a 636-byte order record. Volumes are in 1e-8 lot units and
+/// times are seconds on the broker-reported clock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Order {
+    /// Order ticket.
     pub ticket: u64,
+    /// Symbol name.
     pub symbol: String,
+    /// Order type code as sent by the broker.
     pub kind: i32,
+    /// Order state code as sent by the broker.
     pub state: i32,
+    /// Setup time.
     pub time: i64,
+    /// History stamp (unsigned value from the record).
     pub history_stamp: u64,
+    /// Execution or cancellation time; 0 while the order is live.
     pub time_done: i64,
+    /// Expiration time.
     pub expiration: i64,
+    /// Order price.
     pub price: f64,
+    /// Limit price for stop-limit orders.
     pub stop_limit: f64,
+    /// Stop-loss price.
     pub sl: f64,
+    /// Take-profit price.
     pub tp: f64,
+    /// Remaining volume, in 1e-8 lot units.
     pub volume: u64,
+    /// Initial volume, in 1e-8 lot units.
     pub volume_initial: u64,
+    /// Magic number (expert/client tag).
     pub magic: i64,
+    /// Order comment.
     pub comment: String,
 }
 
 impl Order {
+    /// Parse a 636-byte order record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bytes` is not exactly 636 bytes long.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let r = Record::new(bytes, 636)?;
         Ok(Self {
@@ -212,35 +286,62 @@ impl Order {
 }
 
 /// The same record carries positions in synchronization and executions in history.
-/// Its enclosing message determines which meaning applies.
+/// Its enclosing message determines which meaning applies. Parsed from a
+/// 672-byte record; volumes are in 1e-8 lot units.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deal {
+    /// Deal (or position) ticket.
     pub ticket: u64,
+    /// Order ticket that produced the record.
     pub order: u64,
+    /// Position identifier.
     pub position: u64,
+    /// Symbol name.
     pub symbol: String,
+    /// Type or direction code as sent by the broker.
     pub kind: i32,
+    /// Entry code (in, out, ...) as sent by the broker.
     pub entry: i32,
+    /// Time in seconds on the broker-reported clock.
     pub time: i64,
+    /// Time in milliseconds as stored in the record.
     pub time_ms: i64,
     /// Position entry price in current state; execution price in deal history.
     pub price_open: f64,
+    /// Current price in a position record; price field in a deal record.
     pub price: f64,
+    /// Stop-loss price.
     pub sl: f64,
+    /// Take-profit price.
     pub tp: f64,
+    /// Volume, in 1e-8 lot units.
     pub volume: u64,
+    /// Profit in account currency.
     pub profit: f64,
+    /// Commission.
     pub commission: f64,
+    /// Accumulated swap.
     pub swap: f64,
+    /// Magic number (expert/client tag).
     pub magic: i64,
+    /// Comment text.
     pub comment: String,
+    /// Profit conversion rate to account currency.
     pub profit_rate: f64,
+    /// Margin conversion rate to account currency.
     pub margin_rate: f64,
+    /// Contract size at the time of the record.
     pub contract_size: f64,
+    /// Decimal digits of the account currency.
     pub money_digits: i32,
 }
 
 impl Deal {
+    /// Parse a 672-byte deal/position record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bytes` is not exactly 672 bytes long.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let r = Record::new(bytes, 672)?;
         Ok(Self {
@@ -270,18 +371,32 @@ impl Deal {
     }
 }
 
+/// Result of a trade request, taken from a command-55 kind-35 update.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TradeResult {
+    /// Identifier of the request this result answers.
     pub request_id: i32,
+    /// Status code; see [`Self::is_final`] and [`Self::is_success`].
     pub status: i32,
+    /// Deal ticket created by the request, 0 if none.
     pub deal: u64,
+    /// Order ticket created or affected by the request.
     pub ticket: u64,
+    /// Volume, in 1e-8 lot units.
     pub volume: u64,
+    /// Execution price.
     pub price: f64,
+    /// Broker comment text.
     pub comment: String,
 }
 
 impl TradeResult {
+    /// Decode every result in a kind-35 update body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the update is malformed or a result record is not
+    /// exactly 260 bytes.
     pub fn decode_update(bytes: &[u8]) -> Result<Vec<Self>> {
         crate::trade::parse_trade_update_35(bytes)?
             .records
@@ -300,9 +415,11 @@ impl TradeResult {
             })
             .collect()
     }
+    /// Whether the status is a final outcome (`status >= 10004`).
     pub fn is_final(&self) -> bool {
         self.status >= 10004
     }
+    /// Whether the status is one of the success codes (10008 to 10010).
     pub fn is_success(&self) -> bool {
         matches!(self.status, 10008..=10010)
     }

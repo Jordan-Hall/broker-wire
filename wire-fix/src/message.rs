@@ -11,25 +11,56 @@
 //! This module is used by both FIX 4.4 and FIXT.1.1/FIX.5.0SP2 — only the
 //! BeginString and the application-layer tags differ, not the framing.
 
+/// The FIX field delimiter, byte `0x01`.
 pub const SOH: u8 = 0x01;
 
 /// An ordered list of (tag, value) fields. Order matters in FIX (esp. header and
 /// repeating groups), so we preserve insertion order rather than using a map.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// `Debug` masks the values of the password-bearing tags (96 RawData, 554
+/// Password, 925 NewPassword) so logon messages can be logged safely.
+#[derive(Clone, Default, PartialEq)]
 pub struct Message {
+    /// The `(tag, value)` pairs in wire order. Repeating groups appear as
+    /// repeated tags.
     pub fields: Vec<(u32, String)>,
 }
 
+/// Tags whose values are never printed by `Debug`.
+const REDACTED_TAGS: [u32; 3] = [96, 554, 925];
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown: Vec<(u32, &str)> = self
+            .fields
+            .iter()
+            .map(|(tag, value)| {
+                let value = if REDACTED_TAGS.contains(tag) {
+                    "<redacted>"
+                } else {
+                    value.as_str()
+                };
+                (*tag, value)
+            })
+            .collect();
+        f.debug_struct("Message").field("fields", &shown).finish()
+    }
+}
+
 impl Message {
+    /// Create a message with no fields.
     pub fn new() -> Self {
         Message { fields: Vec::new() }
     }
 
+    /// Append a field and return `self` for chaining. Tags are not deduplicated:
+    /// setting a tag twice yields two fields, which is how repeating groups are built.
     pub fn set(&mut self, tag: u32, value: impl Into<String>) -> &mut Self {
         self.fields.push((tag, value.into()));
         self
     }
 
+    /// The value of the first field with `tag`, if any.
     pub fn get(&self, tag: u32) -> Option<&str> {
         self.fields
             .iter()
@@ -37,6 +68,7 @@ impl Message {
             .map(|(_, v)| v.as_str())
     }
 
+    /// The `35=MsgType` value, if present.
     pub fn msg_type(&self) -> Option<&str> {
         self.get(35)
     }
@@ -69,7 +101,13 @@ impl Message {
     }
 
     /// Parse a raw FIX message (with SOH delimiters) into fields. Does not verify
-    /// checksum by default — use `verify` for that.
+    /// the checksum; use [`Message::verify_checksum`] for that. Framing fields
+    /// (8, 9, 10) are returned like any other field.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description when a field is not valid UTF-8, has no `=`, or
+    /// has a tag that is not a number.
     pub fn decode(raw: &[u8]) -> Result<Message, String> {
         let mut msg = Message::new();
         for part in raw.split(|&b| b == SOH) {
@@ -87,6 +125,9 @@ impl Message {
     }
 
     /// Verify the 10=CheckSum field against the computed checksum of a raw message.
+    ///
+    /// Returns `false` when there is no `10=` field or its value does not
+    /// parse or match.
     pub fn verify_checksum(raw: &[u8]) -> bool {
         // find "10=" field start (after the last SOH before it)
         let needle = b"10=";

@@ -4,6 +4,10 @@
 
 use crate::error::{ProtocolError, Result};
 
+/// Serialise `(tag, value)` pairs as consecutive TLV entries, in order.
+///
+/// Each entry is the tag byte, the value length as a little-endian `i32`, then
+/// the value bytes.
 pub fn encode_tlvs(items: &[(u8, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     for (tag, value) in items {
@@ -14,6 +18,14 @@ pub fn encode_tlvs(items: &[(u8, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// Parse a payload made of consecutive TLV entries into `(tag, value)` pairs.
+///
+/// Duplicate tags are preserved in order.
+///
+/// # Errors
+///
+/// Returns an error if fewer than 5 header bytes remain at an entry, or if an
+/// entry's length is negative or runs past the end of the payload.
 pub fn parse_tlvs(payload: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut off = 0usize;

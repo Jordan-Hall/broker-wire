@@ -1,3 +1,6 @@
+//! Authentication and synchronization tests over loopback sockets with
+//! synthetic credentials.
+
 #![cfg(feature = "live")]
 
 use broker_wire_codec::account::ACCOUNT_REC_SIZE;
@@ -525,14 +528,11 @@ fn unsupported_or_mismatched_client_build_is_rejected_before_dialing() {
             client_build: configured_build,
             profile,
         };
-        let error = Client::connect(&config)
-            .err()
-            .expect("unsupported build connected");
+        let error = Client::connect(&config).expect_err("unsupported build connected");
         assert!(error.to_string().contains("supported client build 6182"));
         let mut endpoints = EndpointPool::new(&address).unwrap();
         let error = Client::connect_with_endpoints(&config, &mut endpoints)
-            .err()
-            .expect("unsupported build used retained endpoints");
+            .expect_err("unsupported build used retained endpoints");
         assert!(error.to_string().contains("supported client build 6182"));
         assert_eq!(
             listener.accept().unwrap_err().kind(),

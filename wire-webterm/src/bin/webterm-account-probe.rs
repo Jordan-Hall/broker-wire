@@ -5,8 +5,10 @@
 //! right, this dumps every 8-byte float in the frame and flags the ones that
 //! equal values we already know to be true (passed in the environment).
 //!
-//!     WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. \
-//!     BALANCE=155.16 MARGIN=9.05 EQUITY=151.0 webterm-account-probe
+//! ```sh
+//! WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. \
+//! BALANCE=155.16 MARGIN=9.05 EQUITY=151.0 webterm-account-probe
+//! ```
 
 use broker_wire_webterm::Client;
 use broker_wire_webterm::protocol::CMD_ACCOUNT;

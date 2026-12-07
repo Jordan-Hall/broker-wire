@@ -1,6 +1,30 @@
-//! Direct broker TCP authentication, market data and trading.
-//! Network access requires `live`. `Session` owns the wire state; `client::Client`
-//! applies account updates and correlates history and trade results.
+//! Blocking TCP broker session client built on `broker-wire-codec`.
+//!
+//! Direct broker TCP authentication, synchronization, market data, history,
+//! and trading. Network access is gated behind the `live` Cargo feature;
+//! without `live` this crate compiles empty and opens no sockets.
+//!
+//! # Architecture
+//!
+//! - `connection`: bounded TCP framing and per-read timeouts (`Connection`).
+//! - `endpoints`: bootstrap seed pool plus broker-advertised failover routes (`EndpointPool`).
+//! - `Session`: wire-level authentication, synchronization, encrypted requests,
+//!   signed trade submission, and message reassembly.
+//! - `client`: high-level `client::Client` that maintains live quotes, depth
+//!   updates, account/order/position state, margin calculation, paginated
+//!   history (`BarRequest`, `DealRequest`, `TickWalk`), and trade-result
+//!   correlation.
+//!
+//! ## The broker-wire crate family
+//!
+//! The crates are published from one repository, <https://github.com/Jordan-Hall/broker-wire>:
+//!
+//! - [`broker-wire`](https://docs.rs/broker-wire): the umbrella crate re-exporting the others behind Cargo features.
+//! - [`broker-wire-codec`](https://docs.rs/broker-wire-codec): offline binary wire-protocol codecs: framing, handshake, compression, quotes, bars, ticks, depth, margin and signed trade records.
+//! - [`broker-wire-session`](https://docs.rs/broker-wire-session) **(this crate)**: blocking TCP broker session client built on the codec (network use needs the `live` feature).
+//! - [`broker-wire-webterm`](https://docs.rs/broker-wire-webterm): async WebSocket web-gateway client and `wasm32` browser codec.
+//! - [`broker-wire-fix`](https://docs.rs/broker-wire-fix): zero-dependency FIX 4.4 / 5.0 SP2 / FIXT.1.1 protocol engine.
+//! - [`broker-wire-openapi`](https://docs.rs/broker-wire-openapi): zero-dependency Protobuf Open API framing codec and blocking client.
 
 #![cfg(feature = "live")]
 
@@ -20,6 +44,7 @@ use zeroize::Zeroizing;
 pub mod client;
 pub mod connection;
 pub mod endpoints;
+/// Re-export of [`broker_wire_codec`] for wire record types and request builders.
 pub use broker_wire_codec as protocol;
 pub use broker_wire_codec::LoginProfile;
 use connection::{Connection, IO_TIMEOUT, SYNC_LIMIT};
@@ -51,22 +76,57 @@ enum State {
 
 /// A verified account and the complete synchronization payload.
 /// Retain the payload when other account, symbol or broker records are needed.
+#[derive(Debug)]
 pub struct Synchronization {
+    /// Verified account record from the synchronization stream.
     pub account: AccountState,
+    /// Parsed account, terms, symbol catalog, orders, positions, and routing state.
     pub state: SynchronizedState,
+    /// Complete decrypted, decompressed synchronization payload bytes.
     pub payload: Vec<u8>,
 }
 
+/// Stateful blocking TCP broker session managing authentication,
+/// synchronization, encrypted request framing, and message reassembly.
+///
+/// Its `Debug` output reports only the lifecycle state and sanitized
+/// [`AuthSummary`]; sockets, ciphers, and keys are omitted.
 pub struct Session {
     connection: Connection,
     state: State,
     summary: Option<AuthSummary>,
 }
 
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = match &self.state {
+            State::Connected => "connected",
+            State::Authenticated { .. } => "authenticated",
+            State::Ready { .. } => "ready",
+            State::Failed => "failed",
+        };
+        f.debug_struct("Session")
+            .field("state", &state)
+            .field("summary", &self.summary)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
+    /// Return the remote socket address of the underlying TCP connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if querying the socket peer address fails.
     pub fn peer_addr(&self) -> Result<std::net::SocketAddr> {
         self.connection.peer_addr()
     }
+
+    /// Open a TCP connection to `address` in the connected (unauthenticated) state.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if address resolution or connecting fails.
     pub fn connect(address: impl ToSocketAddrs) -> Result<Self> {
         Ok(Self {
             connection: Connection::connect(address)?,
@@ -77,6 +137,14 @@ impl Session {
 
     /// Accept the password challenge. Account synchronization is a separate step.
     /// A failed attempt consumes the connection; reconnect before trying again.
+    ///
+    /// Returns the server build number reported in the authentication reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if the session is not newly connected, if OS
+    /// entropy is unavailable, on transport or framing errors, if authentication
+    /// is rejected, or if certificate authentication is required.
     pub fn authenticate(&mut self, login: u64, password: &str, client_build: u16) -> Result<i16> {
         if !matches!(self.state, State::Connected) {
             return Err(ProtocolError::new(
@@ -120,11 +188,19 @@ impl Session {
         Ok(build)
     }
 
+    /// Sanitized [`AuthSummary`] from the last authentication reply, if received.
     pub fn auth_summary(&self) -> Option<AuthSummary> {
         self.summary.clone()
     }
 
     /// Compute both challenge answers and validate synchronization and account identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not authenticated, if `profile` rejects
+    /// the login or build, if challenge calculation fails, on transport,
+    /// decompression, or message-size errors, or if the synchronized account
+    /// login does not match.
     pub fn synchronize(&mut self, profile: &LoginProfile) -> Result<Synchronization> {
         let State::Authenticated {
             handshake,
@@ -218,6 +294,10 @@ impl Session {
     }
 
     /// The latest verified account record received by this session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if called before [`Session::synchronize`] succeeds.
     pub fn account(&self) -> Result<AccountState> {
         match self.state {
             State::Ready { account, .. } => Ok(account),
@@ -228,6 +308,10 @@ impl Session {
     }
 
     /// Whether broker permissions or the enrolled profile prohibit mutations.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if called before [`Session::synchronize`] succeeds.
     pub fn is_read_only(&self) -> Result<bool> {
         match self.state {
             State::Ready { read_only, .. } => Ok(read_only),
@@ -239,6 +323,14 @@ impl Session {
 
     /// Send a session request. A write failure consumes the connection because
     /// a partial write leaves both cipher position and broker effects uncertain.
+    ///
+    /// Returns the assigned frame sequence number.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not synchronized, if `payload` exceeds
+    /// the frame payload limit, if `command` is disallowed in a read-only
+    /// session, or on a socket write error.
     pub fn send_request(&mut self, command: u8, payload: &[u8]) -> Result<u16> {
         self.send_encoded(command, payload, FINAL)
     }
@@ -277,6 +369,12 @@ impl Session {
 
     /// The returned sequence acknowledges transmission only. Detailed results
     /// must be correlated through the echoed request ID in command 55/35.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not synchronized, if the session is
+    /// read-only, if no trade signing key is available, or if signing,
+    /// compression, or socket transmission fails.
     pub fn send_trade(&mut self, record: &[u8]) -> Result<u16> {
         let State::Ready {
             trade_key,
@@ -301,6 +399,12 @@ impl Session {
         )
     }
 
+    /// Subscribe to live quotes for the given broker `symbol_ids`, returning
+    /// the request sequence number.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Session::send_request`].
     pub fn subscribe(&mut self, symbol_ids: &[i32]) -> Result<u16> {
         self.send_request(
             command::SYMBOLS,
@@ -309,6 +413,12 @@ impl Session {
     }
 
     /// Receive complete messages while preserving the cipher position between calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not synchronized, if
+    /// [`connection::IO_TIMEOUT`] elapses without a complete message, or on
+    /// transport, decompression, reassembly, or account-update errors.
     pub fn next_message(&mut self) -> Result<Message> {
         self.poll_message(IO_TIMEOUT)?
             .ok_or_else(|| ProtocolError::new("receive deadline exceeded"))
@@ -316,6 +426,12 @@ impl Session {
 
     /// Idle timeouts preserve ciphers and partial frames; malformed data or a
     /// disconnected socket consumes the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if not synchronized, or on socket disconnect,
+    /// I/O error, decompression or reassembly failure, or a mismatched account
+    /// update.
     pub fn poll_message(&mut self, timeout: Duration) -> Result<Option<Message>> {
         if !matches!(self.state, State::Ready { .. }) {
             return Err(ProtocolError::new(

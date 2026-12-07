@@ -21,6 +21,14 @@ pub const OTP_SALT: [u8; 16] = [
     0xf0, 0x11, 0xd6, 0x96, 0x50, 0xf6, 0x14, 0x1d, 0xd7, 0xd2, 0x1f, 0x01, 0x5a, 0x1b, 0xad, 0xf9,
 ];
 
+/// Encipher `data` with the handshake cipher under `key`.
+///
+/// Feedback is the ciphertext byte; the key index restarts at 0 on every call,
+/// and the key repeats cyclically.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] when `key` is empty.
 pub fn startup_encrypt(data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     let key_len = key.len();
     if key_len == 0 {
@@ -40,6 +48,11 @@ pub fn startup_encrypt(data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Decipher `data` produced by [`startup_encrypt`] under the same `key`.
+///
+/// # Errors
+///
+/// Returns a [`ProtocolError`] when `key` is empty.
 pub fn startup_decrypt(data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     let key_len = key.len();
     if key_len == 0 {
@@ -59,10 +72,11 @@ pub fn startup_decrypt(data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Convenience wrappers that use [`STARTUP_KEY`].
+/// Handshake-encipher `data` with the fixed [`STARTUP_KEY`].
 pub fn startup_encrypt_default(data: &[u8]) -> Vec<u8> {
     startup_encrypt(data, &STARTUP_KEY).expect("static key is non-empty")
 }
+/// Handshake-decipher `data` with the fixed [`STARTUP_KEY`].
 pub fn startup_decrypt_default(data: &[u8]) -> Vec<u8> {
     startup_decrypt(data, &STARTUP_KEY).expect("static key is non-empty")
 }
@@ -70,13 +84,33 @@ pub fn startup_decrypt_default(data: &[u8]) -> Vec<u8> {
 /// The stateful session cipher. Feedback is the plaintext byte; `position`
 /// advances through the key and never resets, so encrypting a message split
 /// into chunks yields the same bytes as encrypting it whole.
+///
+/// The key is wiped from memory when the cipher is dropped, and the `Debug`
+/// output shows only [`SessionCipher::position`].
 pub struct SessionCipher {
     key: Zeroizing<Vec<u8>>,
+    /// The last plaintext byte processed: the feedback for the next byte
+    /// (`0` before any data).
     pub previous_plain: u8,
+    /// Total number of bytes processed so far. The key index is
+    /// `position % key.len()`.
     pub position: usize,
 }
 
+impl std::fmt::Debug for SessionCipher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionCipher")
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SessionCipher {
+    /// Create a cipher at position 0 with zero feedback.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] when `key` is empty.
     pub fn new(key: &[u8]) -> Result<Self> {
         if key.is_empty() {
             return Err(ProtocolError::new("empty session key"));
@@ -88,6 +122,7 @@ impl SessionCipher {
         })
     }
 
+    /// Encipher `data` in place and advance the cipher state.
     pub fn encrypt_in_place(&mut self, data: &mut [u8]) {
         let key = self.key.as_slice();
         let key_len = key.len();
@@ -115,6 +150,7 @@ impl SessionCipher {
         self.position += data.len();
     }
 
+    /// Decipher `data` in place and advance the cipher state.
     pub fn decrypt_in_place(&mut self, data: &mut [u8]) {
         let key = self.key.as_slice();
         let key_len = key.len();
@@ -142,12 +178,14 @@ impl SessionCipher {
         self.position += data.len();
     }
 
+    /// Encipher `data` into a new vector and advance the cipher state.
     pub fn encrypt(&mut self, data: &[u8]) -> Vec<u8> {
         let mut out = data.to_vec();
         self.encrypt_in_place(&mut out);
         out
     }
 
+    /// Decipher `data` into a new vector and advance the cipher state.
     pub fn decrypt(&mut self, data: &[u8]) -> Vec<u8> {
         let mut out = data.to_vec();
         self.decrypt_in_place(&mut out);

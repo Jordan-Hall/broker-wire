@@ -6,25 +6,38 @@ use crate::{
     records::Record,
 };
 
+/// One M1 bar.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bar {
+    /// Bar open time in seconds, on the broker server clock as sent.
     pub time: i64,
+    /// Opening price.
     pub open: f64,
+    /// Highest price.
     pub high: f64,
+    /// Lowest price.
     pub low: f64,
+    /// Closing price.
     pub close: f64,
+    /// Number of ticks in the bar.
     pub tick_volume: u64,
+    /// Real (exchange) volume as sent; zero when the container does not carry
+    /// it.
     pub real_volume: u64,
+    /// Spread as sent; zero when the container does not carry it.
     pub spread: i32,
 }
 
+/// The bars decoded for one symbol.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BarHistory {
+    /// Symbol name from the response.
     pub symbol: String,
+    /// The bars in ascending time order, one per timestamp.
     pub bars: Vec<Bar>,
 }
 
-fn container(r: &mut Reader, symbol: &str, max_bars: usize) -> Result<Vec<Bar>> {
+fn container(r: &mut Reader<'_>, symbol: &str, max_bars: usize) -> Result<Vec<Bar>> {
     let bytes = r.take(129)?;
     let h = Record::new(bytes, 129)?;
     if i16::from_le_bytes(bytes[..2].try_into().unwrap()) != 129 || h.text(2, 64) != symbol {
@@ -137,10 +150,24 @@ fn container(r: &mut Reader, symbol: &str, max_bars: usize) -> Result<Vec<Bar>> 
     Ok(bars)
 }
 
+/// Decode a bar-history response into one [`BarHistory`] per symbol record.
+///
+/// Containers of a record are merged and sorted by time; when two bars share a
+/// timestamp the later one wins.
+///
+/// # Errors
+///
+/// Returns an error if the data is truncated, a record has an unsupported
+/// subtype/status or mode, a container's symbol does not match its record, a
+/// header count or size is out of bounds, a container uses unsupported inner
+/// flags, or the bit-packed data is malformed or disagrees with the declared
+/// bar count.
 pub fn decode_bar_history(bytes: &[u8]) -> Result<Vec<BarHistory>> {
     decode_bar_history_bounded(bytes, usize::MAX)
 }
 
+/// Like [`decode_bar_history`], but fails if the response holds more than
+/// `max_bars` bars in total.
 pub(crate) fn decode_bar_history_bounded(bytes: &[u8], max_bars: usize) -> Result<Vec<BarHistory>> {
     let mut r = Reader::new(bytes);
     let mut results = Vec::new();

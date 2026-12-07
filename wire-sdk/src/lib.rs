@@ -3,19 +3,32 @@
 //! A modular, MIT-licensed Rust SDK unifying standalone broker protocol crates
 //! behind clean Cargo feature flags:
 //!
-//! - [`codec`] (`feature = "codec"`, default): Offline binary wire-protocol
-//!   codecs for framing, handshake authentication, LZO1X/DEFLATE compression,
-//!   quotes, bars, ticks, depth, margin math, and signed trade records (native
-//!   + `wasm32`).
-//! - [`fix`] (`feature = "fix"`, default): Zero-dependency FIX 4.4 / 5.0 SP2 /
+//! - `codec` (`feature = "codec"`, default): Offline MT5-compatible binary
+//!   wire-protocol codecs for framing, handshake authentication, LZO1X/DEFLATE
+//!   compression, quotes, bars, ticks, depth, margin math, and signed trade
+//!   records (native + `wasm32`).
+//! - `fix` (`feature = "fix"`, default): Zero-dependency FIX 4.4 / 5.0 SP2 /
 //!   FIXT.1.1 protocol engine, session layer, stream framer, market data, and
 //!   order/execution reports.
-//! - [`openapi`] (`feature = "openapi"`, default): Zero-dependency Protobuf
-//!   (proto3) Open API framing codec, spot market data, and blocking client.
-//! - [`session`] (`feature = "session"` / `"session-live"`): Blocking direct
+//! - `openapi` (`feature = "openapi"`, default): Zero-dependency cTrader Open
+//!   API-compatible Protobuf (proto3) framing codec, spot market data, and
+//!   blocking client.
+//! - `session` (`feature = "session"` / `"session-live"`): Blocking direct
 //!   TCP broker session client built on `broker-wire-codec`.
-//! - [`webterm`] (`feature = "webterm"`): Async WebSocket web-gateway client
+//! - `webterm` (`feature = "webterm"`): Async WebSocket web-gateway client
 //!   and `wasm32` browser codec.
+//!
+//! ## The broker-wire crate family
+//!
+//! All six crates share one version number and live at
+//! <https://github.com/Jordan-Hall/broker-wire>:
+//!
+//! - [`broker-wire`](https://docs.rs/broker-wire) (this crate) — umbrella SDK with feature flags and `prelude`.
+//! - [`broker-wire-codec`](https://docs.rs/broker-wire-codec) — offline MT5-compatible binary codecs (native + `wasm32`).
+//! - [`broker-wire-session`](https://docs.rs/broker-wire-session) — blocking MT5-compatible direct TCP client.
+//! - [`broker-wire-webterm`](https://docs.rs/broker-wire-webterm) — async MT5-compatible WebSocket gateway client + `wasm32` codec.
+//! - [`broker-wire-fix`](https://docs.rs/broker-wire-fix) — zero-dependency FIX 4.4 / 5.0 SP2 / FIXT.1.1 engine.
+//! - [`broker-wire-openapi`](https://docs.rs/broker-wire-openapi) — zero-dependency cTrader Open API-compatible protobuf/TLS client.
 //!
 //! ## Quick Start
 //!

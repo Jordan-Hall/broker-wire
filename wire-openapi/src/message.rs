@@ -1,4 +1,4 @@
-//! Open API ProtoMessage envelope + framing + payload-type constants.
+//! Open API `ProtoMessage` envelope, framing and payload-type constants.
 //!
 //! Wire framing: each message is prefixed with a 4-byte BIG-ENDIAN length, then
 //! the serialized ProtoMessage. ProtoMessage fields:
@@ -7,28 +7,59 @@
 //! Endpoints (TLS): demo `demo-gateway.example:5035`, live `live-gateway.example:5035`.
 
 use crate::protobuf::{self, Value, Writer};
+use std::fmt;
 
-// ProtoOAPayloadType values (from Open API protobuf schema).
+// ProtoOAPayloadType values.
+/// Payload type of `ProtoOAApplicationAuthReq`.
 pub const APPLICATION_AUTH_REQ: u32 = 2100;
+/// Payload type of `ProtoOAApplicationAuthRes`.
 pub const APPLICATION_AUTH_RES: u32 = 2101;
+/// Payload type of `ProtoOAAccountAuthReq`.
 pub const ACCOUNT_AUTH_REQ: u32 = 2102;
+/// Payload type of `ProtoOAAccountAuthRes`.
 pub const ACCOUNT_AUTH_RES: u32 = 2103;
+/// Payload type of `ProtoOANewOrderReq`.
 pub const NEW_ORDER_REQ: u32 = 2106;
+/// Payload type of `ProtoOACancelOrderReq`.
 pub const CANCEL_ORDER_REQ: u32 = 2108;
+/// Payload type of `ProtoOAAmendOrderReq`.
 pub const AMEND_ORDER_REQ: u32 = 2109;
+/// Payload type of `ProtoOAAmendPositionSLTPReq`.
 pub const AMEND_POSITION_SLTP_REQ: u32 = 2110;
+/// Payload type of `ProtoOAClosePositionReq`.
 pub const CLOSE_POSITION_REQ: u32 = 2111;
+/// Payload type of `ProtoOAExecutionEvent`.
 pub const EXECUTION_EVENT: u32 = 2126;
+/// Payload type of `ProtoOAErrorRes`.
 pub const ERROR_RES: u32 = 2142;
 
-#[derive(Debug, Clone, PartialEq)]
+/// The `ProtoMessage` envelope that carries every Open API request and event.
+///
+/// `Debug` prints the payload length only, never its bytes, because
+/// authentication requests carry client secrets and access tokens in the
+/// payload.
+#[derive(Clone, PartialEq)]
 pub struct ProtoMessage {
+    /// Payload type discriminator (field 1).
     pub payload_type: u32,
+    /// The serialized inner message (field 2).
     pub payload: Vec<u8>,
+    /// Optional client-chosen correlation ID (field 3).
     pub client_msg_id: Option<String>,
 }
 
+impl fmt::Debug for ProtoMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProtoMessage")
+            .field("payload_type", &self.payload_type)
+            .field("payload_len", &self.payload.len())
+            .field("client_msg_id", &self.client_msg_id)
+            .finish()
+    }
+}
+
 impl ProtoMessage {
+    /// Create an envelope with no client message ID.
     pub fn new(payload_type: u32, payload: Vec<u8>) -> Self {
         ProtoMessage {
             payload_type,
@@ -37,6 +68,7 @@ impl ProtoMessage {
         }
     }
 
+    /// Attach a client message ID (field 3), which the server echoes on the response.
     pub fn with_id(mut self, id: &str) -> Self {
         self.client_msg_id = Some(id.to_string());
         self
@@ -61,6 +93,13 @@ impl ProtoMessage {
         out
     }
 
+    /// Parse a serialized envelope (without the length prefix).
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the bytes are not valid protobuf or the payload type
+    /// (field 1) is missing. A missing payload decodes as empty, and a client
+    /// message ID that is not UTF-8 is dropped.
     pub fn decode(data: &[u8]) -> Result<ProtoMessage, String> {
         let fields = protobuf::parse(data)?;
         let payload_type = protobuf::get_varint(&fields, 1).ok_or("missing payloadType")? as u32;
@@ -81,15 +120,34 @@ impl ProtoMessage {
 }
 
 /// Incremental deframer for the 4-byte BE length-prefixed stream.
+///
+/// Feed received bytes with [`Framer::push`] and drain whole messages by
+/// iterating. `next` returns `None` while a frame is incomplete. A complete
+/// frame whose body does not decode as a [`ProtoMessage`] is discarded and
+/// `None` is returned for that call; call again for any following frame. The
+/// declared length is not bounded, so callers reading from untrusted peers
+/// should limit how much they feed.
+///
+/// `Debug` prints the buffered byte count only.
 #[derive(Default)]
 pub struct Framer {
     buf: Vec<u8>,
 }
 
+impl fmt::Debug for Framer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Framer")
+            .field("buffered_len", &self.buf.len())
+            .finish()
+    }
+}
+
 impl Framer {
+    /// Create an empty deframer.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Append received bytes. They may end part-way through a frame.
     pub fn push(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }

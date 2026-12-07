@@ -99,8 +99,28 @@ struct View<'a> {
     quotes: Vec<QuoteView<'a>>,
 }
 
+/// Tracks the latest bid/ask observation per symbol and scales it by the
+/// symbol catalog's `digits`.
+///
+/// Feed it the symbol catalog with [`Self::sync_catalog`] and quote packets with
+/// [`Self::push`]; read the result with [`Self::json`]. It makes no claim about
+/// freshness and does not normalise the broker's clock. Any error from
+/// [`Self::sync_catalog`] or [`Self::push`] closes it permanently. A fresh
+/// value (via [`Default`]) is open with an empty catalog.
 pub struct QuotePrices {
     state: Option<State>,
+}
+
+impl std::fmt::Debug for QuotePrices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("QuotePrices");
+        s.field("open", &self.state.is_some());
+        if let Some(state) = &self.state {
+            s.field("catalog_len", &state.catalog.len())
+                .field("observations", &state.observations.len());
+        }
+        s.finish()
+    }
 }
 impl Default for QuotePrices {
     fn default() -> Self {
@@ -121,9 +141,20 @@ impl QuotePrices {
             .catalog
             .is_empty())
     }
+    /// Close the reader, discarding its contents; later calls fail.
     pub fn close(&mut self) {
         self.state = None;
     }
+    /// Replace the symbol catalog (id, name, digits).
+    ///
+    /// Observations whose symbol was renamed, re-scaled or removed are dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the reader is closed, there are more than 5,000
+    /// symbols, a name is empty, over 32 UTF-16 units or has control
+    /// characters, `digits` is outside 0..=12, or a name or id is duplicated.
+    /// On error the reader is left closed.
     pub fn sync_catalog(&mut self, symbols: &[Symbol]) -> Result<()> {
         let mut state = self
             .state
@@ -161,6 +192,19 @@ impl QuotePrices {
         self.state = Some(state);
         Ok(())
     }
+    /// Apply a command-50 (live tick) or command-51 (snapshot) quote packet.
+    ///
+    /// For command 50 bid, ask and the millisecond component come from live
+    /// fields 0, 1 and 6; for command 51 from snapshot fields 0, 3 and 26. A
+    /// side present in the packet (even zero) replaces the stored side; absent
+    /// sides keep their earlier value and clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the reader is closed, the packet exceeds 64 KiB or
+    /// fails to decode, a symbol id is outside the catalog (or does not fit
+    /// `i32`), or a value does not fit `i64`. On error the reader is left
+    /// closed.
     pub fn push(&mut self, body: &[u8], command: u8) -> Result<()> {
         let mut state = self
             .state
@@ -221,6 +265,16 @@ impl QuotePrices {
         self.state = Some(state);
         Ok(())
     }
+    /// Serialise the current observations as a JSON string (schema version 1).
+    ///
+    /// Each quote reports the raw integers and clocks as decimal strings plus a
+    /// `price` state: `awaiting-both-sides`, `precision-unavailable` (raw value
+    /// beyond 2^53 - 1), `nonpositive`, `crossed` or `quoted`. The document
+    /// states `freshness` as `not-established`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the reader is closed or serialisation fails.
     pub fn json(&self) -> Result<String> {
         let state = self
             .state

@@ -6,7 +6,9 @@
 //! "wrong host" from "account refused". This tries them all and says which
 //! answer each one gives.
 //!
-//!     WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. webterm-access-probe
+//! ```sh
+//! WIRE_ACCOUNT=.. WIRE_PASSWORD=.. WIRE_SERVER=.. webterm-access-probe
+//! ```
 
 use broker_wire_webterm::Client;
 use broker_wire_webterm::search;

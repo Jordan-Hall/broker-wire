@@ -6,10 +6,16 @@ use crate::challenge::{self, Version};
 use crate::error::{ProtocolError, Result};
 use serde::Deserialize;
 
+/// Native login profile: build numbers, terminal compatibility metadata and
+/// the expected account identity, loaded from JSON with [`Self::from_json`].
+///
+/// The `Debug` output shows only the build numbers.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoginProfile {
+    /// Client build number the profile was prepared for.
     pub client_build: u16,
+    /// Server build number the profile expects the broker to report.
     pub server_build: u16,
     environment: String,
     account: ProfileAccount,
@@ -26,6 +32,18 @@ struct ProfileAccount {
 }
 
 impl LoginProfile {
+    /// Parse and validate a profile from JSON.
+    ///
+    /// The JSON must have `client_build`, `server_build`, `environment` and an
+    /// `account` object (`login`, `mode`, `server`, optional `read_only`);
+    /// unknown fields are rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the JSON is malformed, `environment` is empty or
+    /// over 16 KiB, `login` is zero, `mode` is not `demo`, `contest` or
+    /// `real`, or `server` is empty, over 127 UTF-16 units or contains control
+    /// characters.
     pub fn from_json(input: &str) -> Result<Self> {
         let profile: Self = serde_json::from_str(input)
             .map_err(|_| ProtocolError::new("invalid native login profile JSON"))?;
@@ -47,6 +65,12 @@ impl LoginProfile {
     }
 
     /// Validate the configured login before dialing any broker endpoint.
+    ///
+    /// Returns the profile's account mode (`demo`, `contest` or `real`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `login` differs from the profile's account.
     pub fn account_mode(&self, login: u64) -> Result<&str> {
         if self.account.login != login {
             return Err(ProtocolError::new(
@@ -56,6 +80,11 @@ impl LoginProfile {
         Ok(&self.account.mode)
     }
 
+    /// Check that both `login` and `server` match the profile's account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either differs.
     pub fn validate_account(&self, login: u64, server: &str) -> Result<()> {
         self.account_mode(login)?;
         if self.account.server != server {
@@ -67,6 +96,11 @@ impl LoginProfile {
     }
 
     /// Reject unsupported or mismatched client builds before opening a connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error unless `client_build` equals both the supported build
+    /// ([`challenge::CLIENT_BUILD`]) and the profile's `client_build`.
     pub fn validate_client_build(&self, client_build: u16) -> Result<()> {
         if client_build != challenge::CLIENT_BUILD || self.client_build != client_build {
             return Err(ProtocolError::new(format!(
@@ -78,19 +112,39 @@ impl LoginProfile {
         Ok(())
     }
 
+    /// Expected broker server name.
     pub fn server(&self) -> &str {
         &self.account.server
     }
 
+    /// Opaque terminal compatibility metadata string from the profile.
     pub fn environment(&self) -> &str {
         &self.environment
     }
 
+    /// Whether the profile marks account `login` as read-only.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `login` differs from the profile's account.
     pub fn read_only(&self, login: u64) -> Result<bool> {
         self.account_mode(login)?;
         Ok(self.account.read_only)
     }
 
+    /// Compute the two login challenge answers (tags 28 and 35) from an
+    /// authentication response.
+    ///
+    /// Returns `(answer_28, answer_35)`. The response must carry exactly one
+    /// tag-0 entry equal to the expected server name (UTF-16LE) and exactly one
+    /// each of tags 28 and 35.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server identity does not match, the client
+    /// build is unsupported, the server or secondary build in `result` differs
+    /// from the profile's `server_build`, a required tag is missing or
+    /// duplicated, or a challenge program cannot be solved.
     pub fn answers(&self, client_build: u16, result: &AuthResult) -> Result<(u64, u64)> {
         let expected: Vec<u8> = self
             .account

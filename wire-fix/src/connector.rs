@@ -6,22 +6,27 @@
 
 use crate::message::{Message, SOH};
 
-#[derive(Default)]
+/// Incremental byte-stream framer that extracts complete FIX messages using
+/// `9=BodyLength`.
+#[derive(Debug, Default)]
 pub struct FixFramer {
     buf: Vec<u8>,
 }
 
 impl FixFramer {
+    /// Create an empty framer.
     pub fn new() -> Self {
         FixFramer { buf: Vec::new() }
     }
 
+    /// Append newly received bytes to the internal buffer.
     pub fn push(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
 
-    /// Pull the next complete FIX message as raw bytes, or None if incomplete.
-    /// A FIX message is: 8=..SOH 9=<len>SOH <len bytes of body> 10=NNN SOH
+    /// Pull the next complete FIX message as raw bytes, or `None` if incomplete.
+    ///
+    /// A FIX message is `8=..SOH 9=<len>SOH <len bytes of body> 10=NNN SOH`.
     pub fn next_raw(&mut self) -> Option<Vec<u8>> {
         // need "9=" field to know body length
         let nine = find(&self.buf, b"9=")?;
@@ -44,6 +49,8 @@ impl FixFramer {
         Some(raw)
     }
 
+    /// Pull and decode the next complete FIX [`Message`], returning `None` if
+    /// no complete message is buffered or if decoding fails.
     pub fn next_message(&mut self) -> Option<Message> {
         self.next_raw().and_then(|r| Message::decode(&r).ok())
     }
@@ -62,12 +69,23 @@ use std::net::TcpStream;
 
 /// A blocking FIX connection over any stream: owns the stream + inbound framer.
 /// `TcpStream` for plaintext; a rustls/native-tls stream for TLS — same API.
+///
+/// Its `Debug` output reports only the buffered inbound byte count.
 pub struct FixConn<S: Read + Write> {
     stream: S,
     framer: FixFramer,
 }
 
+impl<S: Read + Write> std::fmt::Debug for FixConn<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixConn")
+            .field("buffered_bytes", &self.framer.buf.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S: Read + Write> FixConn<S> {
+    /// Wrap an already-connected `Read + Write` stream with a fresh [`FixFramer`].
     pub fn from_stream(stream: S) -> Self {
         FixConn {
             stream,
@@ -75,11 +93,20 @@ impl<S: Read + Write> FixConn<S> {
         }
     }
 
+    /// Write all bytes of an encoded FIX message to the underlying stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`std::io::Error`] from writing to the stream.
     pub fn send(&mut self, raw: &[u8]) -> std::io::Result<()> {
         self.stream.write_all(raw)
     }
 
     /// Block until the next complete FIX message arrives (or the peer closes).
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`std::io::Error`] from reading the stream.
     pub fn recv(&mut self) -> std::io::Result<Option<Message>> {
         loop {
             if let Some(m) = self.framer.next_message() {
@@ -99,6 +126,11 @@ impl<S: Read + Write> FixConn<S> {
 pub type TcpFixConn = FixConn<TcpStream>;
 
 impl FixConn<TcpStream> {
+    /// Open a plaintext TCP connection to `addr` with `TCP_NODELAY` enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`std::io::Error`] from [`TcpStream::connect`].
     pub fn connect(addr: &str) -> std::io::Result<Self> {
         let stream = TcpStream::connect(addr)?;
         stream.set_nodelay(true).ok();

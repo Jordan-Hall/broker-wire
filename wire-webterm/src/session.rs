@@ -84,15 +84,19 @@ impl QuoteWatchdog {
 /// Longest comment the web terminal accepts on an order.
 const MAX_COMMENT_CHARS: usize = 26;
 
+/// Error returned by [`Session`] operations.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionError {
     /// Cannot reach or log in to the server right now; try again later.
     Unavailable(String),
     /// The server refused the trade request.
     Rejected {
+        /// The server's result code for the refused request.
         retcode: u32,
+        /// A description of the refusal.
         message: String,
     },
+    /// Any other failure, with a human-readable description.
     Other(String),
 }
 
@@ -113,9 +117,12 @@ fn other(e: impl std::fmt::Display) -> SessionError {
     SessionError::Other(e.to_string())
 }
 
+/// Trade direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    /// Buy (long).
     Buy,
+    /// Sell (short).
     Sell,
 }
 
@@ -126,18 +133,26 @@ impl Side {
     }
 }
 
+/// The kind of a pending order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderKind {
+    /// Buy when the price falls to the order price.
     BuyLimit,
+    /// Sell when the price rises to the order price.
     SellLimit,
+    /// Buy when the price rises to the order price.
     BuyStop,
+    /// Sell when the price falls to the order price.
     SellStop,
+    /// Buy stop that places a buy limit at the stop-limit price once triggered.
     BuyStopLimit,
+    /// Sell stop that places a sell limit at the stop-limit price once triggered.
     SellStopLimit,
 }
 
 impl OrderKind {
-    /// From the protocol's order type code.
+    /// From the protocol's order type code (2 buy limit through 7 sell
+    /// stop-limit); any other code maps to [`OrderKind::BuyLimit`].
     pub fn from_code(code: u32) -> Self {
         match code {
             3 => OrderKind::SellLimit,
@@ -168,6 +183,7 @@ pub struct Snapshot {
     pub account: Account,
     /// Opening times are UTC.
     pub positions: Vec<Position>,
+    /// Pending orders. Setup and expiry times are UTC.
     pub orders: Vec<Order>,
     /// Quotes for every symbol with an open position or order and every
     /// symbol a host has asked for. A symbol whose book has not filled yet is
@@ -180,6 +196,8 @@ pub struct Snapshot {
     /// symbols whose profit currency converts to it. A symbol whose rate is
     /// unknown is absent rather than guessed.
     pub tick_values: HashMap<String, f64>,
+    /// Local clock when the snapshot was built, in milliseconds since the Unix
+    /// epoch.
     pub timestamp_ms: i64,
     /// True when this call redialled the session first.
     pub refreshed: bool,
@@ -188,41 +206,70 @@ pub struct Snapshot {
 /// A trade request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// Open a position at the market price.
     Market {
+        /// Symbol name.
         symbol: String,
+        /// Direction.
         side: Side,
+        /// Volume in lots.
         volume: f64,
+        /// Stop-loss price, `0.0` for none.
         sl: f64,
+        /// Take-profit price, `0.0` for none.
         tp: f64,
+        /// Order comment; cut to 26 characters, keeping a trailing `#tag`.
         comment: String,
     },
+    /// Place a pending order.
     Pending {
+        /// Symbol name.
         symbol: String,
+        /// Kind of pending order.
         kind: OrderKind,
+        /// Volume in lots.
         volume: f64,
+        /// Order price.
         price: f64,
+        /// Stop-loss price, `0.0` for none.
         sl: f64,
+        /// Take-profit price, `0.0` for none.
         tp: f64,
+        /// Limit price for the stop-limit kinds; `0.0` otherwise.
         stop_limit: f64,
+        /// Order comment; cut to 26 characters, keeping a trailing `#tag`.
         comment: String,
     },
     /// Close all of a position, or `volume` of it.
     ClosePosition {
+        /// Ticket of the position to close.
         ticket: i64,
+        /// Lots to close; `None` closes the whole position.
         volume: Option<f64>,
     },
+    /// Cancel a pending order.
     CancelOrder {
+        /// Ticket of the order to cancel.
         ticket: i64,
     },
+    /// Change the stop-loss and take-profit of an open position.
     ModifyPosition {
+        /// Ticket of the position to modify.
         ticket: i64,
+        /// New stop-loss price, `0.0` for none.
         sl: f64,
+        /// New take-profit price, `0.0` for none.
         tp: f64,
     },
+    /// Change the price, stop-loss and take-profit of a pending order.
     ModifyOrder {
+        /// Ticket of the order to modify.
         ticket: i64,
+        /// New order price.
         price: f64,
+        /// New stop-loss price, `0.0` for none.
         sl: f64,
+        /// New take-profit price, `0.0` for none.
         tp: f64,
     },
 }
@@ -230,12 +277,15 @@ pub enum Command {
 /// The server's answer to an accepted trade request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Receipt {
+    /// The server's result code for the request.
     pub retcode: u32,
     /// The order or position created or acted on. None when an entry was
     /// accepted but no new ticket could be found, which a host should treat
     /// as uncertain.
     pub ticket: Option<i64>,
+    /// The deal produced, when the server reported one.
     pub deal: Option<i64>,
+    /// The execution price, when the server reported one.
     pub price: Option<f64>,
 }
 
@@ -289,6 +339,12 @@ struct Live {
     subscribed: HashSet<String>,
 }
 
+/// A long-running account session that dials, redials and trades on demand.
+///
+/// No connection is made until the first call that needs one. Methods take
+/// `&self`, so a `Session` can be shared between tasks (for example in an
+/// `Arc`). It holds the account password, which the
+/// [`Debug`](std::fmt::Debug) output never includes.
 pub struct Session {
     login: u64,
     password: String,
@@ -310,11 +366,25 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("login", &self.login)
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
+    /// Creates a session for `login` on `server`. Nothing is dialled yet; the
+    /// gateway host is resolved through [`DirectoryConfig::from_env`] on the
+    /// first connection.
     pub fn new(login: u64, password: String, server: String) -> Self {
         Self::build(login, password, server, None)
     }
 
+    /// Like [`new`](Self::new), but resolves the gateway host through an
+    /// explicit [`DirectoryConfig`] instead of the environment.
     pub fn with_directory(
         login: u64,
         password: String,
@@ -432,10 +502,28 @@ impl Session {
     }
 
     /// Seconds the server clock runs ahead of UTC, once a session has dialled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect
+    /// or is backing off after a failed dial.
     pub async fn timezone_shift_seconds(&self) -> Result<i64, SessionError> {
         Ok(self.client().await?.timezone_shift_seconds())
     }
 
+    /// Reads the account, positions, orders, quotes, symbols and derived tick
+    /// values in one call, redialling first if the connection or its quote
+    /// stream has stalled.
+    ///
+    /// Symbols with positions, orders or a prior host request are subscribed
+    /// and given their full specification. Equity is balance plus floating
+    /// profit. Times are UTC.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect, is
+    /// backing off after a failed dial, or cannot read the account, and
+    /// [`SessionError::Other`] if reading positions or orders fails.
     pub async fn snapshot(&self) -> Result<Snapshot, SessionError> {
         let mut c = self.client().await?;
         let mut refreshed = false;
@@ -626,6 +714,14 @@ impl Session {
 
     /// Candles of `tf` ("M1", "M5", "M15", "M30", "H1", "H4", "D1") with
     /// `from <= time < to`. Times in and out are UTC.
+    ///
+    /// `tf_seconds` is the timeframe's length in seconds; the window is cut to
+    /// at most 5000 bars ending at `to`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect, and
+    /// [`SessionError::Other`] if the candle request fails.
     pub async fn history(
         &self,
         symbol: &str,
@@ -655,6 +751,14 @@ impl Session {
 
     /// The last `count` candles, optionally all before `before`. Times in
     /// and out are UTC.
+    ///
+    /// `before` is an exclusive UTC upper bound; with `None` the newest candles
+    /// are returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect, and
+    /// [`SessionError::Other`] if the candle request fails.
     pub async fn history_latest(
         &self,
         symbol: &str,
@@ -691,6 +795,11 @@ impl Session {
 
     /// Deals executed with `from <= time < to`. Times in and out are UTC;
     /// `Deal::time` and `Deal::time_ms` are converted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect, and
+    /// [`SessionError::Other`] if the history request fails or times out.
     pub async fn deals(&self, from: i64, to: i64) -> Result<Vec<Deal>, SessionError> {
         let c = self.client().await?;
         let shift = c.timezone_shift_seconds();
@@ -710,6 +819,14 @@ impl Session {
     /// A live stream of quotes: each symbol is emitted when its quote moves.
     /// It stays open and follows the session across redials, subscribing
     /// again on each new connection. It never dials by itself.
+    ///
+    /// Only quotes with a positive bid and ask that are newer than the last one
+    /// emitted for that symbol are produced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect when
+    /// the stream is created.
     pub async fn ticks(
         &self,
         symbols: &[String],
@@ -766,6 +883,11 @@ impl Session {
     }
 
     /// Send the complete subscription again, including already known symbols.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect, and
+    /// [`SessionError::Other`] if the subscription cannot be sent.
     pub async fn resubscribe(&self, symbols: &[String]) -> Result<(), SessionError> {
         let c = self.client().await?;
         self.interest.lock().await.extend(symbols.iter().cloned());
@@ -778,6 +900,15 @@ impl Session {
         Ok(())
     }
 
+    /// The broker's result for the trade sent under `mutation_id`.
+    ///
+    /// Returns `Ok(None)` if the id is unknown or the broker has not yet given
+    /// a final answer, and `Ok(Some(receipt))` once it accepted the request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Rejected`] if the broker refused the request, or
+    /// the error recorded by [`settled`](Self::settled).
     pub async fn receipt(&self, mutation_id: &str) -> Result<Option<Receipt>, SessionError> {
         let mut mutations = self.mutations.lock().await;
         match mutations.get_mut(mutation_id) {
@@ -787,6 +918,10 @@ impl Session {
     }
 
     /// The host has durably matched this mutation to its broker result.
+    ///
+    /// Records `result` for `mutation_id` and releases the connection held to
+    /// collect its receipt, so a later trade may be sent. Unknown ids are
+    /// ignored.
     pub async fn settled(&self, mutation_id: &str, result: Result<Receipt, SessionError>) {
         let mut mutations = self.mutations.lock().await;
         if let Some(mutation) = mutations.get_mut(mutation_id) {
@@ -797,6 +932,12 @@ impl Session {
         }
     }
 
+    /// Sends `cmd` under a freshly generated mutation id and waits for the
+    /// broker's answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`send_with_id`](Self::send_with_id).
     pub async fn send(&self, cmd: &Command) -> Result<Receipt, SessionError> {
         self.send_with_id(cmd, &format!("webterm-{:016x}", rand::random::<u64>()))
             .await
@@ -804,6 +945,19 @@ impl Session {
 
     /// Reusing an id returns its recorded result and never transmits twice.
     /// The gate remains closed when this future is dropped after transmission.
+    ///
+    /// Waits up to 25 seconds for the broker's answer. Only one trade is in
+    /// flight at a time: another is refused until the earlier one has a final
+    /// result.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Unavailable`] if the session cannot connect or an
+    /// earlier trade still awaits its broker result,
+    /// [`SessionError::Rejected`] if the broker refuses the request, and
+    /// [`SessionError::Other`] if `mutation_id` was used for a different
+    /// command, the target position or order does not exist, the request cannot
+    /// be sent, or no final answer arrives in time.
     pub async fn send_with_id(
         &self,
         cmd: &Command,

@@ -29,22 +29,48 @@ const KEEPALIVE: Duration = Duration::from_secs(10);
 /// empty forever while quotes silently stop.
 pub const RECEIVE_DEADLINE: Duration = Duration::from_secs(45);
 
+/// Connection and authentication parameters for [`Client::connect`] and
+/// [`Client::connect_with_endpoints`].
+///
+/// Its `Debug` output omits `login` and `password`.
 #[derive(Clone)]
 pub struct Config {
+    /// Comma-separated `host:port` or `[IPv6]:port` bootstrap addresses.
     pub address: String,
+    /// Broker account login identifier.
     pub login: u64,
+    /// Account password used during authentication.
     pub password: String,
+    /// Client build number presented during handshake; must match `profile`.
     pub client_build: u16,
+    /// Validated login profile supplying expected identity and metadata.
     pub profile: LoginProfile,
 }
 
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("address", &self.address)
+            .field("client_build", &self.client_build)
+            .field("profile", &self.profile)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Combined bid/ask quote snapshot for one symbol.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quote {
+    /// Broker symbol name.
     pub symbol: String,
+    /// Conservative timestamp in broker-clock milliseconds (`bid_time_ms.min(ask_time_ms)`).
     pub time_ms: i64,
+    /// Latest observed bid price.
     pub bid: f64,
+    /// Latest observed ask price.
     pub ask: f64,
+    /// Timestamp of the latest bid observation in broker-clock milliseconds.
     pub bid_time_ms: i64,
+    /// Timestamp of the latest ask observation in broker-clock milliseconds.
     pub ask_time_ms: i64,
 }
 
@@ -59,17 +85,30 @@ struct QuoteObservation {
     ask: Option<QuoteSide>,
 }
 
+/// Outcome of a submitted trade request.
 #[derive(Debug, Clone)]
 pub enum TradeOutcome {
+    /// Broker returned a final [`TradeResult`] (acceptance or rejection).
     Confirmed(TradeResult),
+    /// Transmission failed, the connection dropped, or the result deadline
+    /// elapsed before a final confirmation arrived; reconcile against account state.
     Uncertain(String),
 }
 
+/// High-level stateful broker client maintaining synchronized account state,
+/// live quotes, depth updates, history queries, and trade correlation.
+///
+/// Its `Debug` output reports only connection health, account mode, and
+/// collection counts.
 pub struct Client {
     session: Session,
+    /// Synchronized account, terms, symbol catalog, working orders, positions,
+    /// and routing state, kept up to date as broker pushes arrive.
     pub state: SynchronizedState,
+    /// Latest complete bid/ask quotes keyed by symbol name.
     pub quotes: BTreeMap<String, Quote>,
     quote_observations: BTreeMap<String, QuoteObservation>,
+    /// Account mode validated from the [`LoginProfile`] (`"demo"`, `"contest"`, or `"real"`).
     pub account_mode: Option<String>,
     subscriptions: BTreeSet<i32>,
     symbol_ids: HashMap<i32, usize>,
@@ -92,7 +131,26 @@ pub struct Client {
     deal_cache: history::DealCache,
 }
 
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("healthy", &self.healthy)
+            .field("account_mode", &self.account_mode)
+            .field("symbols", &self.state.symbols.len())
+            .field("quotes", &self.quotes.len())
+            .field("trades_in_flight", &self.trade_pending.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Client {
+    /// Validate `config` against its profile, create an [`EndpointPool`] from
+    /// `config.address`, and connect, authenticate, and synchronize.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if profile validation, address parsing,
+    /// dialing, authentication, or synchronization fails.
     pub fn connect(config: &Config) -> Result<Self> {
         // Check enrollment before parsing/dialing another account's addresses.
         config.profile.account_mode(config.login)?;
@@ -100,6 +158,14 @@ impl Client {
         Self::connect_with_endpoints(config, &mut EndpointPool::new(&config.address)?)
     }
 
+    /// Connect, authenticate, and synchronize using a caller-owned
+    /// [`EndpointPool`], learning newly advertised access points and pinning
+    /// the authenticated peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if profile validation, dialing,
+    /// authentication, or synchronization fails.
     pub fn connect_with_endpoints(config: &Config, endpoints: &mut EndpointPool) -> Result<Self> {
         let account_mode = Some(config.profile.account_mode(config.login)?.to_string());
         config.profile.validate_client_build(config.client_build)?;
@@ -147,6 +213,11 @@ impl Client {
         })
     }
 
+    /// Look up a symbol in the synchronized catalog by exact `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `name` is not present in the catalog.
     pub fn symbol(&self, name: &str) -> Result<&Symbol> {
         self.symbol_names
             .get(name)
@@ -154,10 +225,22 @@ impl Client {
             .ok_or_else(|| ProtocolError::new(format!("unknown symbol {name}")))
     }
 
+    /// Return the remote socket address of the active broker connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if querying the socket peer address fails.
     pub fn peer_addr(&self) -> Result<std::net::SocketAddr> {
         self.session.peer_addr()
     }
 
+    /// Subscribe to live quotes for `names` as well as any currency-conversion
+    /// symbols needed to convert profit or margin into the account currency.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if any symbol is unknown or sending the
+    /// subscription request fails.
     pub fn subscribe(&mut self, names: &[String]) -> Result<()> {
         let mut ids: Vec<_> = names
             .iter()
@@ -180,6 +263,11 @@ impl Client {
     }
 
     /// Subscribe to broker depth deltas. An empty response is not fabricated liquidity.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if any symbol is unknown, has a negative ID,
+    /// or sending the depth subscription request fails.
     pub fn subscribe_depth(&mut self, names: &[String]) -> Result<()> {
         let ids: Vec<u32> = names
             .iter()
@@ -205,6 +293,7 @@ impl Client {
         std::mem::take(&mut self.changed_depth)
     }
 
+    /// Drain and return all quote updates accumulated since the previous call.
     pub fn take_quotes(&mut self) -> Vec<Quote> {
         std::mem::take(&mut self.changed_quotes)
     }
@@ -254,6 +343,11 @@ impl Client {
         None
     }
 
+    /// Compute a currency conversion rate from `from` to `to` across up to
+    /// three quoted symbols, choosing ask or bid per leg according to `loss`.
+    ///
+    /// Returns `Some(1.0)` when `from == to`, or `None` when no fully quoted
+    /// path exists.
     pub fn conversion_rate(&self, from: &str, to: &str, loss: bool) -> Option<f64> {
         let mut rate = 1.0;
         for (s, forward) in self.conversion_path(from, to, true)? {
@@ -275,6 +369,10 @@ impl Client {
     /// Asks the broker for a sign of life and waits up to `within` for any
     /// message. False when none came: the connection is presumed dead and
     /// needs a fresh one, as after any failed poll.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if sending the keepalive ping or polling fails.
     pub fn probe(&mut self, within: Duration) -> Result<bool> {
         self.session.send_request(10, &[])?;
         self.last_ping = Instant::now();
@@ -294,6 +392,18 @@ impl Client {
         Ok(false)
     }
 
+    /// Send due keepalives, wait up to `timeout` for the next message, and
+    /// apply any quote, depth, account, order, position, symbol, or
+    /// trade-result update.
+    ///
+    /// On error, marks the client unhealthy and clears cached quotes so the
+    /// caller must reconnect.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if the client is already unhealthy, if the
+    /// broker stays silent past the receive deadline, or on transport,
+    /// decoding, validation, or consumer-queue bound failures.
     pub fn poll(&mut self, timeout: Duration) -> Result<Option<Message>> {
         if !self.healthy {
             return Err(ProtocolError::new(
@@ -523,12 +633,22 @@ impl Client {
 
     /// Once transmission starts, any failure is uncertain. The client never
     /// retries a trade. Request IDs correlate results; they do not deduplicate.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] only when pre-transmission checks in
+    /// [`Client::begin_trade`] reject `record` before writing to the socket;
+    /// post-transmission failures return `Ok(TradeOutcome::Uncertain(_))`.
     pub fn trade(&mut self, record: &[u8]) -> Result<TradeOutcome> {
         self.trade_with(record, false)
     }
 
     /// Submit an entry and wait for its final result. A provisional ticket is
     /// retained for correlation but does not release the active dealer request.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Client::trade`].
     pub fn place(&mut self, record: &[u8]) -> Result<TradeOutcome> {
         self.trade_with(record, true)
     }

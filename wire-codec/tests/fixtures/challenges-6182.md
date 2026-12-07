@@ -2,7 +2,7 @@
 
 `challenges-6182.tsv` contains 1,280 synthetic programs and expected 64-bit
 arithmetic outputs for the build-6182 challenge interpreter. It contains no
-account credentials, broker captures, executable code or host metadata. Only
+account credentials, account data, executable code or host metadata. Only
 the conformance test reads this file; the runtime computes answers directly
 from each incoming program.
 

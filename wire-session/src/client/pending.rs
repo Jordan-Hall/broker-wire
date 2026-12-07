@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Handle identifying an in-flight broker request by command byte and sequence number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Request {
     command: u8,
@@ -49,6 +50,11 @@ pub const MAX_TRADES_IN_FLIGHT: usize = 8;
 /// stays tracked after this, so a later final result is still recorded.
 pub const TRADE_RESULT_DEADLINE: Duration = Duration::from_secs(90);
 
+/// Correlation handle for a trade request still awaiting a final broker
+/// result, which can be carried across a reconnect to the same account via
+/// [`Client::resume_trade_receipts`].
+///
+/// Its `Debug` output prints only the request ID and learned ticket.
 #[derive(Clone)]
 pub struct TradePending {
     login: u64,
@@ -60,11 +66,22 @@ pub struct TradePending {
     pub(super) deadline: Instant,
 }
 
+impl std::fmt::Debug for TradePending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TradePending")
+            .field("request_id", &self.request)
+            .field("ticket", &self.ticket)
+            .finish_non_exhaustive()
+    }
+}
+
 impl TradePending {
+    /// Client-assigned trade request ID.
     pub fn request_id(&self) -> i32 {
         self.request
     }
 
+    /// Broker ticket learned from a provisional update, or `0` if none has arrived yet.
     pub fn ticket(&self) -> u64 {
         self.ticket
     }
@@ -77,10 +94,19 @@ impl Client {
         self.trade_pending.values().cloned().collect()
     }
 
+    /// Number of trade requests currently awaiting a final broker result or settlement.
     pub fn trades_in_flight(&self) -> usize {
         self.trade_pending.len()
     }
 
+    /// Re-register an unresolved [`TradePending`] tracker on a reconnected
+    /// client for the same account and server so late receipts can still be
+    /// correlated.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `pending` belongs to a different login
+    /// or server, or if its request ID is already tracked.
     pub fn resume_trade_receipts(&mut self, pending: TradePending) -> Result<()> {
         if pending.login != self.state.account.login || pending.server != self.account_server {
             return Err(ProtocolError::new(
@@ -97,6 +123,13 @@ impl Client {
         Ok(())
     }
 
+    /// Send an encrypted session request and register a [`Request`] handle to
+    /// collect its reply via [`Client::finish_request`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if the client is unhealthy, 64 requests are
+    /// already pending, sending fails, or a pending sequence number collides.
     pub fn begin_request(&mut self, command: u8, payload: &[u8]) -> Result<Request> {
         if !self.healthy {
             return Err(ProtocolError::new(
@@ -130,6 +163,11 @@ impl Client {
 
     /// Does no socket I/O. Call `poll` between attempts, allowing other work
     /// to run while a slow broker prepares this response.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] if `request` is unknown, was already
+    /// consumed, or its response deadline has elapsed.
     pub fn finish_request(&mut self, request: Request) -> Result<Option<Message>> {
         let Some(waiting) = self.requests.0.get_mut(&request) else {
             return Err(ProtocolError::new(
@@ -152,6 +190,14 @@ impl Client {
     /// place until its final update arrives, the application settles it, or
     /// this session ends. Which requests may safely overlap is the caller's
     /// decision: this layer only correlates each result to its own request.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtocolError`] before writing if the client is unhealthy,
+    /// `record` belongs to another login, the account is read-only, the
+    /// request ID is non-positive or already used, or [`MAX_TRADES_IN_FLIGHT`]
+    /// trades are already pending. A write error during transmission records
+    /// [`TradeOutcome::Uncertain`] and returns `Ok(request_id)`.
     pub fn begin_trade(&mut self, record: &[u8]) -> Result<i32> {
         if !self.healthy {
             return Err(ProtocolError::new(
@@ -202,6 +248,9 @@ impl Client {
         Ok(request)
     }
 
+    /// Return the recorded [`TradeOutcome`] for `request`, or
+    /// `Some(TradeOutcome::Uncertain(_))` if [`TRADE_RESULT_DEADLINE`] has
+    /// elapsed while still awaiting a final broker result.
     pub fn finish_trade(&self, request: i32) -> Option<TradeOutcome> {
         self.trade_receipt(request).or_else(|| {
             self.trade_pending
@@ -227,6 +276,8 @@ impl Client {
         self.trade_pending.remove(&request);
     }
 
+    /// Drain and return `(request_id, outcome)` pairs for all final trade
+    /// receipts confirmed since the previous call.
     pub fn take_trade_receipts(&mut self) -> Vec<(i32, TradeOutcome)> {
         std::mem::take(&mut self.changed_trade_results)
     }

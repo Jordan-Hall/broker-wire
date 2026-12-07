@@ -1,45 +1,83 @@
-//! Exact command-4 login snapshot. A later command-4 read is not a live book.
+//! Strict decoder for the [`CMD_POSITIONS`](crate::protocol::CMD_POSITIONS) (command 4) login snapshot.
+//!
+//! Produces exact, JSON-serializable representations of the open positions and
+//! pending orders reported in a command-4 body. A later command-4 read is not a
+//! live book; use [`crate::browser_live_book::LiveBook`] to mirror ongoing updates.
 use crate::browser_reads::fixed_text;
 use serde::Serialize;
 
+/// Open position decoded from a command-4 login snapshot or command-10 push update.
 #[derive(Debug, Serialize)]
 pub struct BookPosition {
+    /// Non-zero position ticket formatted as a decimal string to preserve full `u64` precision.
     pub ticket: String,
+    /// Client strategy identifier (magic number) formatted as a decimal string.
     pub magic: String,
+    /// Non-empty instrument symbol name.
     pub symbol: String,
+    /// Position direction (`0` for buy, `1` for sell).
     pub side: u32,
+    /// Position volume in integer wire units formatted as a decimal string.
     pub volume_units: String,
+    /// Open price.
     pub price: f64,
+    /// Stop-loss price (`0.0` when unset).
     pub sl: f64,
+    /// Take-profit price (`0.0` when unset).
     pub tp: f64,
+    /// Broker-reported floating profit.
     pub profit: f64,
+    /// Commission amount.
     pub commission: f64,
+    /// Accumulated swap amount.
     pub swap: f64,
+    /// Open timestamp in server-clock seconds.
     pub server_time: u32,
+    /// Position comment text.
     pub comment: String,
 }
+/// Order decoded from a command-4 login snapshot or command-10 push update.
 #[derive(Debug, Serialize)]
 pub struct BookOrder {
+    /// Non-zero order ticket formatted as a decimal string to preserve full `u64` precision.
     pub ticket: String,
+    /// Client strategy identifier (magic number) formatted as a decimal string.
     pub magic: String,
+    /// Non-empty instrument symbol name.
     pub symbol: String,
+    /// Wire order type code (`2..=7` for pending orders in a login snapshot; `0..=8` in live updates).
     pub kind: u32,
+    /// Order volume in integer wire units formatted as a decimal string.
     pub volume_units: String,
+    /// Order price.
     pub price: f64,
+    /// Stop-limit trigger price (`0.0` when unused).
     pub stop_limit: f64,
+    /// Stop-loss price (`0.0` when unset).
     pub sl: f64,
+    /// Take-profit price (`0.0` when unset).
     pub tp: f64,
+    /// Order setup timestamp in server-clock seconds.
     pub server_time: u32,
+    /// Expiration policy code (`0..=3`).
     pub expiration_type: u32,
+    /// Expiration timestamp in server-clock seconds (`0` when not applicable).
     pub server_expiry: u32,
+    /// Order comment text.
     pub comment: String,
 }
+/// Decoded [`CMD_POSITIONS`](crate::protocol::CMD_POSITIONS) login snapshot.
 #[derive(Debug, Serialize)]
 pub struct LoginBook {
+    /// Schema version of the serialized JSON document (currently `1`).
     pub schema_version: u8,
+    /// Source tag identifying the snapshot origin (`"login-snapshot"`).
     pub source: &'static str,
+    /// Freshness marker (`"not-established"`).
     pub freshness: &'static str,
+    /// Open positions decoded from the snapshot.
     pub positions: Vec<BookPosition>,
+    /// Pending orders decoded from the snapshot.
     pub orders: Vec<BookOrder>,
 }
 pub(crate) fn u32_at(raw: &[u8], offset: usize) -> u32 {
@@ -118,6 +156,16 @@ pub(crate) fn order_record(raw: &[u8], pending_only: bool) -> Result<BookOrder, 
         comment: fixed_text(&raw[240..304])?,
     })
 }
+/// Decodes a [`CMD_POSITIONS`](crate::protocol::CMD_POSITIONS) login snapshot body into a [`LoginBook`].
+///
+/// # Errors
+///
+/// Returns an error if `body` is shorter than 8 bytes or larger than 4 MiB, if
+/// either record count exceeds 5,000, if records are truncated or followed by
+/// trailing bytes, if any ticket is zero or duplicated within positions or
+/// within orders, if any symbol or comment fails text validation, if a position
+/// side exceeds `1`, if a pending order's `kind` is outside `2..=7` or
+/// `expiration_type` exceeds `3`, or if any floating-point amount is non-finite.
 pub fn login_book(body: &[u8]) -> Result<LoginBook, String> {
     if body.len() < 8 || body.len() > 4_194_304 {
         return Err("Invalid book frame length".into());
@@ -167,6 +215,11 @@ pub fn login_book(body: &[u8]) -> Result<LoginBook, String> {
         orders,
     })
 }
+/// Decodes a [`CMD_POSITIONS`](crate::protocol::CMD_POSITIONS) login snapshot with [`login_book`] and serializes it as compact JSON.
+///
+/// # Errors
+///
+/// Returns an error if [`login_book`] rejects `body` or if JSON serialization fails.
 pub fn login_book_json(body: &[u8]) -> Result<String, String> {
     serde_json::to_string(&login_book(body)?).map_err(|_| "Book read encoding failed".into())
 }

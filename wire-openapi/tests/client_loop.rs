@@ -1,6 +1,6 @@
-// Open API client over a localhost acceptor: application auth -> account auth ->
-// subscribe spots -> new order, with the acceptor replying auth-res, spot-event,
-// and an execution event that pump() surfaces. Plaintext TCP; TLS-swappable.
+//! Open API client over a localhost acceptor: application auth -> account auth ->
+//! subscribe spots -> new order, with the acceptor replying auth-res, spot-event,
+//! and an execution event that pump() surfaces. Plaintext TCP; TLS-swappable.
 use broker_wire_openapi::marketdata::{SPOT_EVENT, SUBSCRIBE_SPOTS_REQ, SpotEvent};
 use broker_wire_openapi::message::{
     ACCOUNT_AUTH_REQ, ACCOUNT_AUTH_RES, APPLICATION_AUTH_REQ, APPLICATION_AUTH_RES,

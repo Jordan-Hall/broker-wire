@@ -1,18 +1,43 @@
-//! Strict command-10 observations. Decoding the entire packet precedes application.
+//! Strict decoder for [`CMD_TRADE_UPDATES`](crate::protocol::CMD_TRADE_UPDATES) (command 10) push packets.
+//!
+//! Decoding validates the entire packet before returning any observations.
 use crate::browser_book::{self, BookOrder, BookPosition};
 use serde::Serialize;
 
 const MAX_FRAME: usize = 4_194_304;
 const MAX_RECORDS: usize = 5000;
 
+/// Single state change decoded from a [`CMD_TRADE_UPDATES`](crate::protocol::CMD_TRADE_UPDATES) push packet.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum BookObservation {
-    Order { order: BookOrder },
-    OrderRemoved { ticket: String },
-    Position { position: BookPosition },
-    PositionRemoved { ticket: String },
-    Balance { balance: f64, credit: f64 },
+    /// An order was added or updated.
+    Order {
+        /// Decoded order record (allows order kinds `0..=8`).
+        order: BookOrder,
+    },
+    /// An order was removed from the book.
+    OrderRemoved {
+        /// Decimal ticket string of the removed order.
+        ticket: String,
+    },
+    /// A position was opened or updated with non-zero volume.
+    Position {
+        /// Decoded position record.
+        position: BookPosition,
+    },
+    /// A position was closed (its volume reached zero).
+    PositionRemoved {
+        /// Decimal ticket string of the closed position.
+        ticket: String,
+    },
+    /// Account balance and credit reported alongside a deal update.
+    Balance {
+        /// Account balance.
+        balance: f64,
+        /// Account credit.
+        credit: f64,
+    },
 }
 
 struct Cursor<'a> {
@@ -54,6 +79,15 @@ fn position(raw: &[u8], allow_absent: bool) -> Result<Option<BookObservation>, S
     }))
 }
 
+/// Decodes a complete [`CMD_TRADE_UPDATES`](crate::protocol::CMD_TRADE_UPDATES) push body into an ordered list of [`BookObservation`] items.
+///
+/// # Errors
+///
+/// Returns an error if `body` is empty or larger than 4 MiB, if any record is
+/// truncated, if an update kind is neither `0` nor `2` or an action exceeds
+/// `2`, if the total record count exceeds 5,000, if any account amount in a
+/// deal update is non-finite, or if any embedded order or position record fails
+/// validation.
 pub fn decode(body: &[u8]) -> Result<Vec<BookObservation>, String> {
     if body.is_empty() || body.len() > MAX_FRAME {
         return Err("Invalid book update frame length".into());
