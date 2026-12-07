@@ -40,6 +40,7 @@ pub fn native_frame(
     Ok(crate::frame::Frame::new(command, sequence, flags, payload.to_vec()).pack())
 }
 
+#[derive(Debug)]
 #[wasm_bindgen]
 pub struct NativePacket {
     frame: crate::frame::Frame,
@@ -68,6 +69,7 @@ impl NativePacket {
     }
 }
 
+#[derive(Debug)]
 enum DecoderState {
     Open {
         parser: crate::frame::FrameParser,
@@ -76,6 +78,7 @@ enum DecoderState {
     Closed,
 }
 
+#[derive(Debug)]
 #[wasm_bindgen]
 pub struct NativeFrameDecoder {
     state: DecoderState,
@@ -145,6 +148,7 @@ impl NativeFrameDecoder {
     }
 }
 
+#[derive(Debug)]
 #[wasm_bindgen]
 pub struct NativeReadSession {
     session: crate::read_session::NativeReadSession,

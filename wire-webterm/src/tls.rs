@@ -48,6 +48,8 @@ impl ServerCertVerifier for AcceptAny {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        // `ring` is retained so Android / cross-target builds link cleanly without aws-lc-rs CMake/NASM.
+        #[allow(deprecated)]
         rustls::crypto::ring::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
@@ -66,6 +68,7 @@ static CRYPTO: Once = Once::new();
 /// that can.
 pub(crate) fn client_config() -> Result<Arc<ClientConfig>, String> {
     CRYPTO.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
     let config = ClientConfig::builder()
