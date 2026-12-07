@@ -32,7 +32,7 @@ Source: <https://github.com/Jordan-Hall/broker-wire>
 ```toml
 [dependencies]
 # The `live` feature opens real sockets; without it the crate does no I/O.
-broker-wire-session = { version = "0.1", features = ["live"] }
+broker-wire-session = { version = "1.0", features = ["live"] }
 ```
 
 `Session` owns TCP framing, authentication, directional ciphers and message

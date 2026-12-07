@@ -52,13 +52,13 @@ flowchart TD
 ```toml
 [dependencies]
 # Default features: codec + fix + openapi. Pure Rust, no network I/O.
-broker-wire = "0.1"
+broker-wire = "1.0"
 
 # Everything, including the TCP session and WebSocket gateway clients.
-broker-wire = { version = "0.1", features = ["full"] }
+broker-wire = { version = "1.0", features = ["full"] }
 
 # Or depend on exactly one protocol.
-broker-wire-fix = "0.1"
+broker-wire-fix = "1.0"
 ```
 
 | Feature | Enables | Default |

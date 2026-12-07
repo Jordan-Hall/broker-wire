@@ -31,7 +31,7 @@ Source: <https://github.com/Jordan-Hall/broker-wire>
 
 ```toml
 [dependencies]
-broker-wire-webterm = "0.1"
+broker-wire-webterm = "1.0"
 ```
 
 ```powershell

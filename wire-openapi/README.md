@@ -32,7 +32,7 @@ Source: <https://github.com/Jordan-Hall/broker-wire>
 
 ```toml
 [dependencies]
-broker-wire-openapi = "0.1"
+broker-wire-openapi = "1.0"
 ```
 
 ## Quick start
