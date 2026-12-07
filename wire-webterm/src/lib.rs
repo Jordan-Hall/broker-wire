@@ -87,6 +87,7 @@
 pub mod browser_book;
 pub mod browser_catalog;
 #[cfg(target_arch = "wasm32")]
+#[allow(unreachable_pub)]
 mod browser_codec;
 pub mod browser_history;
 pub mod browser_live_book;
