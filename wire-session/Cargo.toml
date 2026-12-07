@@ -15,7 +15,7 @@ description = "Blocking TCP broker session client built on broker-wire-codec"
 workspace = true
 
 [dependencies]
-broker-wire-codec = { version = "0.1.0", path = "../wire-codec" }
+broker-wire-codec = { version = "0.2.0", path = "../wire-codec" }
 getrandom = { version = "0.2", optional = true }
 zeroize = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }

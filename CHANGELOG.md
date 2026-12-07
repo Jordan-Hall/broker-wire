@@ -10,6 +10,16 @@ version number and are released together.
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/Jordan-Hall/broker-wire/compare/v0.1.0...v0.2.0) - 2026-12-07
+
+### Added
+
+- [**breaking**] harden crates to Rust API standards, add full rustdoc, and enable release-plz auto-releases
+
+### Fixed
+
+- satisfy cargo-deny advisories/licenses and wasm32 -Dwarnings ([#2](https://github.com/Jordan-Hall/broker-wire/pull/2))
+
 ### Added
 - Workspace lint policy: `unsafe_code = "forbid"`, `missing_docs`,
   `missing_debug_implementations`, `unreachable_pub`, clippy `all` and `cargo`.
